@@ -65,7 +65,11 @@ case "$1" in
         
         echo "Removing client dependencies and builds..."
         rm -rf client/node_modules client/package-lock.json client/dist client/build
-        
+
+        echo "Removing test coverage files..."
+        rm -rf server/coverage
+        rm -rf client/coverage
+
         echo "--- Cleanup Complete ---"
         ;;
         
