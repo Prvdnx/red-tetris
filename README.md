@@ -1,5 +1,7 @@
 # Red-Tetris 42
 
+![Red Tetris Game](red-tetris.png)
+
 A multiplayer, real-time Tetris game built with Node.js, Socket.io, React, and Redux.
 
 ## Project Structure
