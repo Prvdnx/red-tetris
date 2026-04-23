@@ -1,0 +1,930 @@
+RED-TETRIS 42 — PRECISE TECHNICAL LOGIC WALKTHROUGH
+=========================================================
+
+=========================================================
+SECTION ONE: SYSTEM ARCHITECTURE & DATA LIFECYCLE
+=========================================================
+
+--- 1.1 WHAT IS RED-TETRIS? ---
+
+Red-Tetris is a real-time multiplayer Tetris game built for the 42 Network curriculum.
+Multiple players join the same room through a browser, share an identical piece sequence,
+and compete until one survivor remains. The entire application runs on two processes:
+a Node.js server that manages rooms, players, and piece generation, and a React client
+that renders the game board, handles keyboard input, and communicates over WebSockets.
+
+--- 1.2 TECH STACK ---
+
+Server:
+  - Node.js with Express for the HTTP layer
+  - Socket.IO for real-time bidirectional WebSocket communication
+  - In-memory Maps (no database) to store active rooms and player states
+
+Client:
+  - React 18 with functional components and hooks
+  - Redux Toolkit for centralized state management (board, pieces, score, players)
+  - React Router for URL-based navigation between the lobby and game rooms
+  - Socket.IO Client for the WebSocket connection to the server
+  - Vite as the build tool and development server
+
+--- 1.3 FOLDER STRUCTURE ---
+
+red-tetris/
+├── server/
+│   ├── index.js              — Express + Socket.IO server, all event handlers
+│   └── models/
+│       ├── Piece.js           — Tetromino shape definitions and random generation
+│       ├── Player.js          — Per-player state (board, score, flags)
+│       └── Game.js            — Room logic (start, piece queue, winner detection)
+├── client/src/
+│   ├── main.jsx               — React entry point, mounts the app to the DOM
+│   ├── App.jsx                — React Router setup, maps URLs to components
+│   ├── socket.js              — Singleton Socket.IO client instance
+│   ├── store.js               — Redux store with all slices and action creators
+│   ├── store.test.js          — Unit tests for every Redux reducer
+│   ├── logic/
+│   │   └── tetris.js          — Pure functions: collision, rotation, merge, line clear
+│   ├── components/
+│   │   ├── Home.jsx           — Lobby screen: room creation and room list
+│   │   ├── GameRoom.jsx       — Main game screen: board, controls, opponents
+│   │   └── Board.jsx          — 20x10 grid renderer used by both player and rivals
+│   └── index.css              — All visual styling for the application
+├── walkthrough.txt            — This file
+├── run.sh                     — One-command launcher for the full application
+└── README.md                  — Project overview and usage instructions
+
+--- 1.4 KEY ARCHITECTURAL DECISIONS ---
+
+A) Stable Gravity Engine (useRef Pattern)
+   The gravity system drops the piece one row every second using setInterval.
+   A naive approach would put the 'move' function in the interval's dependency array,
+   but 'move' gets recreated by React on every keypress because it depends on the
+   current board, position, and score. Recreating the interval on every keypress would
+   reset the one-second timer, causing the piece to freeze in mid-air during fast play.
+   The fix: a useRef called 'dropRef' always points to the latest 'move' function.
+   The interval reads from the ref instead of calling 'move' directly, so the timer
+   runs uninterrupted from game start to game end. The interval only restarts when
+   the game status changes (start or stop), not on every keystroke.
+
+B) Keyboard Scroll Prevention (preventDefault)
+   Arrow keys normally scroll the browser page. During gameplay, pressing ArrowDown
+   to soft-drop a piece would also scroll the window, making the game unusable.
+   The fix: before processing any game key, the handler calls e.preventDefault()
+   to block the browser's default scroll behavior. Only the five game keys
+   (ArrowLeft, ArrowRight, ArrowDown, ArrowUp, Space) are intercepted; all other
+   keys still work normally.
+
+C) Shared Piece Sequence
+   When the leader starts a game, the server generates 500 random Tetrominos at once
+   and sends the full array to every player in the room. All players receive the exact
+   same pieces in the exact same order, ensuring the competition is fair. The sequence
+   is stored in each client's Redux store and consumed one piece at a time.
+
+D) Spectator Sandbox
+   If a player joins a room while a match is already running, the server marks them
+   as a spectator. Their isGameOver flag is set to true immediately so they cannot
+   interact with the board. They see a gold 'SPECTATING' label instead of 'GAME OVER'.
+   When the next round starts, all spectator flags are reset and everyone competes.
+
+E) Penalty Attack System
+   When a player clears two or more lines in a single piece placement, the server
+   sends (clearedLines - 1) grey indestructible rows to every other player in the room.
+   These rows push the rival's existing blocks upward, increasing pressure. Clearing
+   a single line gives no attack bonus; only multi-line clears trigger penalties.
+
+--- 1.5 THE BROADCAST LOOP (Data Lifecycle) ---
+
+Every piece of game data follows this six-step cycle from keyboard to rival screen:
+
+STEP 1 — INPUT CAPTURE (GameRoom.jsx)
+   A 'keydown' listener on the browser window catches the player's keystroke.
+   If the key is a game control (arrow or space), the browser's default action
+   is blocked and the key is routed to the matching game action (move or rotate).
+
+STEP 2 — PHYSICS CHECK (logic/tetris.js)
+   The move handler calls checkCollision(), a pure function that tests whether the
+   piece's shape matrix overlaps any filled cells or goes out of bounds on the board.
+   If the path is clear, the move proceeds. If the piece hits the floor or another
+   block, the landing and locking sequence begins.
+
+STEP 3 — LOCAL STATE UPDATE (store.js)
+   The handler dispatches Redux actions (setBoard, setScore, setPieces) to update
+   the central store. Because React components subscribe to the store via useSelector,
+   the Board component automatically re-renders with the new grid within milliseconds.
+
+STEP 4 — NETWORK EMISSION (socket.js → server)
+   Right after updating local state, the component emits an 'updateBoard' event
+   through the Socket.IO connection, sending the current board grid and score
+   to the server.
+
+STEP 5 — SERVER RELAY (server/index.js)
+   The server receives 'updateBoard', saves the data on the Player instance in memory,
+   then broadcasts an 'opponentUpdate' event to every other socket in the same room.
+   The sender does not receive their own broadcast.
+
+STEP 6 — RIVAL RENDERING (GameRoom.jsx → opponent card)
+   Each rival client receives 'opponentUpdate', dispatches updateOpponent() to their
+   Redux store, and the corresponding mini-board in the opponents grid re-renders
+   with the sender's latest board state. The loop is complete.
+
+=========================================================
+SECTION TWO: ATOMIC LINE-BY-LINE TECHNICAL BREAKDOWN
+=========================================================
+
+=========================================================
+FILE ONE: server/models/Piece.js
+The Factory for Synchronized Tetrominos
+=========================================================
+
+Line 1: Exports the Piece class, which serves as the single source of truth for generating every Tetromino shape in the game. Both the server-side piece generator and the client's Redux store ultimately trace their shape data back to this class.
+Line 2: Declares a 'static TYPES' property on the class, creating a shared dictionary that holds the 2D matrix blueprints for all seven Tetromino shapes. The 'static' keyword means this data lives on the class itself rather than on each individual instance, so it is stored once in memory and accessible without creating an object first.
+Line 3: Defines the 'I' piece as a single-row array containing four consecutive 1s, representing the classic long straight bar that spans four columns horizontally and is the most powerful line-clearing piece in Tetris.
+Line 4: Defines the 'J' piece as a two-row matrix where the top row has a single 1 on the left followed by two 0s, and the bottom row has three consecutive 1s, forming an L-shape that hooks to the left.
+Line 5: Defines the 'L' piece as a two-row matrix where the top row has two 0s followed by a single 1 on the right, and the bottom row has three consecutive 1s, forming an L-shape that hooks to the right, mirroring the J piece.
+Line 6: Defines the 'O' piece as a perfectly symmetrical 2x2 matrix of all 1s, forming a square block. Because rotating a square produces the same shape, this piece appears visually identical regardless of how many times it is rotated.
+Line 7: Defines the 'S' piece as a two-row matrix where the top row has a 0 followed by two 1s, and the bottom row has two 1s followed by a 0, creating a staggered zig-zag shape that steps upward to the right.
+Line 8: Defines the 'T' piece as a two-row matrix where the top row has a 0 then a 1 then a 0, and the bottom row has three consecutive 1s, forming a T-shape with a centered point on top and a flat three-block base.
+Line 9: Defines the 'Z' piece as a two-row matrix where the top row has two 1s followed by a 0, and the bottom row has a 0 followed by two 1s, creating a staggered zig-zag shape that steps upward to the left, mirroring the S piece.
+Line 10: Closes the curly brace of the static TYPES object, sealing the dictionary of all seven shape definitions so they can be referenced by the constructor below.
+Line 12: Opens the constructor method, which is the function that JavaScript automatically calls whenever the server creates a new piece using the 'new Piece()' expression. Every piece generated for a game room passes through this constructor.
+Line 13: Collects all the keys from the TYPES dictionary (the strings 'I', 'J', 'L', 'O', 'S', 'T', 'Z') into a plain array, so that a random piece can be chosen by picking a random index from this list.
+Line 14: Uses Math.random() to generate a floating-point number between 0 and 1, multiplies it by the number of available types (7), then uses Math.floor() to round it down to a whole number. The resulting integer is used as an index into the keys array, and the corresponding letter string (for example 'T') is saved to 'this.type' on the new piece instance.
+Line 15: Looks up the 2D shape matrix from the static TYPES dictionary using the randomly chosen type letter, and saves that matrix to 'this.shape' on the instance so the client knows what grid pattern to draw.
+Line 16: Calls the getColor() helper method defined below to convert the piece's type letter into a CSS color name string (such as 'cyan' or 'purple'), and saves the result to 'this.color' so the client can paint the blocks with the correct visual color.
+Line 17: Closes the constructor method body, completing the initialization sequence that every new Piece object goes through when created.
+Line 19: Opens the 'getColor' method, a helper function whose only job is to translate a piece type letter into the matching color name string that the frontend will use for rendering.
+Line 20: Creates a fixed array of seven color name strings in the exact same order as the TYPES keys: 'cyan' for I, 'blue' for J, 'orange' for L, 'yellow' for O, 'green' for S, 'purple' for T, and 'red' for Z. The position of each color corresponds to the position of the matching shape type.
+Line 21: Finds the numeric position of 'this.type' within the TYPES keys array using indexOf(), then returns the color string at that same numeric position from the colors array. This index-matching approach guarantees each shape type always gets its correct signature color.
+Line 22: Closes the getColor method body, completing the color-lookup logic.
+Line 23: Closes the entire Piece class definition with its final curly brace, making the class ready for export and use by the Game model whenever new pieces need to be generated.
+
+=========================================================
+FILE TWO: server/models/Player.js
+Server-Side User State & Sandbox Flags
+=========================================================
+
+Line 1: Exports the Player class, which represents one connected user's complete server-side state within a game room. Each browser that joins a room gets its own Player instance to track their board, score, and permission flags.
+Line 2: Opens the constructor method that accepts two parameters: the socket 'id' (a unique string assigned by Socket.IO when the browser connects) and the 'name' (the alias the user typed into the lobby form).
+Line 3: Saves the socket ID to 'this.id' on the instance so the server can later identify which network connection belongs to this player when broadcasting targeted events or removing disconnected users.
+Line 4: Saves the chosen username to 'this.name' on the instance so it can be displayed in room headers, opponent cards, and victory announcements on all connected clients.
+Line 5: Creates a fresh 20-row by 10-column game board using Array.from(), where every cell is initialized to 0 (meaning empty). This grid represents the player's personal Tetris field where pieces will land and lines will be cleared.
+Line 6: Sets 'this.score' to 0, establishing the starting point for the numeric tally that increases by 100 for each line the player clears during a match.
+Line 7: Sets 'this.isLeader' to false by default. Only the first player to enter a room gets promoted to leader, which grants them the exclusive ability to click the Start Game button and trigger the match for everyone.
+Line 8: Sets 'this.isGameOver' to false, indicating that the player is alive and actively playing. This flag flips to true when a new piece spawns and immediately collides at the top of the board, meaning the stack has reached the ceiling.
+Line 9: Sets 'this.isSpectator' to false, indicating the player is a full competitor. This flag gets set to true for anyone who joins a room while a match is already running, placing them in a view-only sandbox where they can watch but not affect the outcome.
+Line 10: Closes the constructor method body, completing the initial setup that defines every property a new player starts with.
+Line 12: Opens the 'reset' method, which is called at the start of every new match to wipe all gameplay data from a previous round and return the player to a clean starting state.
+Line 13: Replaces the player's current board with a brand new 20x10 zero-filled matrix, erasing all previously placed blocks and penalty lines so the grid is completely empty for the new round.
+Line 14: Resets the score counter back to 0 so the player starts the new match with a clean tally rather than carrying over points from the previous round.
+Line 15: Flips 'isGameOver' back to false so the player can receive keyboard inputs and have gravity applied to their pieces again, even if they died in the previous round.
+Line 16: Flips 'isSpectator' back to false so that anyone who was forced into observer mode during the last round (because they joined mid-match) is now treated as a full competitor for the upcoming round.
+Line 17: Closes the reset method body, completing the state-clearing logic that prepares a player for a fresh game.
+Line 18: Closes the entire Player class definition with its final curly brace, making the class ready for import by the Game model and the server's socket event handlers.
+
+=========================================================
+FILE THREE: server/models/Game.js
+Room Orchestration & Sync-Sequence Logic
+=========================================================
+
+Line 1: Imports the Piece class from the same models directory, giving this file access to the shape factory so it can generate the synchronized sequence of Tetrominos that all players in the room will share.
+Line 3: Exports the Game class, which acts as the central manager for a single game room. It tracks who is in the room, what state the match is in, and holds the master sequence of pieces that every player draws from.
+Line 4: Opens the constructor method that accepts a single 'room' parameter, which is the string name the first player chose when creating the room from the lobby.
+Line 5: Saves the room name string to 'this.room' on the instance, which is later used as the key in the server's global Map to look up this game, and as the Socket.IO room group identifier for broadcasting events.
+Line 6: Initializes 'this.players' as an empty array that will hold Player objects as users join. The order of this array also determines leadership succession if the current leader leaves.
+Line 7: Initializes 'this.pieces' as an empty array that will eventually hold the master sequence of 5,000 Piece objects generated when the match starts. Every player in the room reads from this same ordered list to ensure perfect synchronization.
+Line 8: Sets 'this.status' to the string 'WAITING', which tells the frontend to display the lobby UI and keep gravity disabled until the leader clicks Start. The three possible status values throughout the lifecycle are 'WAITING', 'IN_GAME', and 'FINISHED'.
+Line 9: Closes the constructor method body, completing the initialization of a new game room with no players, no pieces, and a waiting status.
+Line 11: Opens the 'addPlayer' method, which is called every time a new user joins this room through the 'joinRoom' socket event.
+Line 12: Checks whether the room's players array is currently empty (length equals 0). If it is, this incoming player is the very first person to enter the room, so their 'isLeader' property is set to true, granting them the exclusive right to start and restart matches.
+Line 13: Pushes the provided Player instance into the room's players array, officially registering them as a participant in this game room.
+Line 14: Closes the addPlayer method body, completing the player registration logic.
+Line 16: Opens the 'removePlayer' method, which is called when a user leaves the room voluntarily, disconnects, or is cleaned up by the server.
+Line 17: Uses the array filter() method to create a new players array that includes every player whose ID does NOT match the departing socket handle, effectively removing the specific player from the room's registry.
+Line 18: Checks two conditions after the removal: whether there are still players remaining in the room (length greater than 0), AND whether none of the remaining players currently holds the leader flag. This situation occurs when the person who left was the leader.
+Line 19: Promotes the player at index 0 of the remaining array to leader by setting their 'isLeader' to true. This automatic succession ensures the room always has someone who can start or restart the match, even if the original creator leaves.
+Line 20: Closes the if-block that handles leadership succession, ending the conditional promotion logic.
+Line 21: Closes the removePlayer method body, completing the departure and succession handling.
+Line 23: Opens the 'generatePieces' method, which creates a batch of random Tetromino shapes and adds them to the room's shared piece buffer.
+Line 24: Starts a for-loop that iterates from 0 up to the 'count' parameter (which defaults to 10 when called with a smaller batch, or is set to 5,000 at match start), controlling how many new pieces will be generated in this batch.
+Line 25: Creates a brand new Piece instance inside each loop iteration, which triggers the Piece constructor's random type selection logic, and immediately pushes the resulting object (with its shape, type, and color) into the room's 'this.pieces' array.
+Line 26: Closes the for-loop body, ending the piece generation iteration after the specified number of pieces have been created and added to the buffer.
+Line 27: Returns the complete pieces array so the server can transmit it to all connected clients via the 'gameStarted' socket event, allowing their Redux stores to load the identical sequence.
+Line 28: Closes the generatePieces method body, completing the batch shape creation logic.
+Line 30: Opens the 'start' method, which is triggered when the room leader clicks the Start Game or Restart Game button and the server validates their authority.
+Line 31: Sets the room's status to the string 'IN_GAME', which is broadcast to all clients and causes their frontends to enable gravity, activate keyboard listeners, and begin the active gameplay phase.
+Line 32: Empties the pieces array by setting its length to 0, clearing out any leftover shapes from a previous round so the new match starts with a fresh, synchronized sequence.
+Line 33: Calls generatePieces() with a count of 5,000, creating a massive buffer of random Tetromino shapes that all players will draw from in the exact same order. This shared sequence is the foundation of fair multiplayer gameplay because every player gets the same pieces.
+Line 34: Iterates through every Player object in the room's players array and calls their .reset() method, which clears each player's board to an empty grid, sets their score to 0, flips isGameOver to false, and removes spectator status so everyone starts the new round on equal footing.
+Line 35: Closes the start method body, completing the match initialization logic that transitions the room from the lobby state into active gameplay.
+Line 36: Closes the entire Game class definition with its final curly brace, making the class ready for import by the server's main socket handler file.
+
+=========================================================
+FILE FOUR: server/index.js
+The WebSocket Dispatcher & Match Referee
+=========================================================
+
+Line 1: Imports the Server class from the 'socket.io' npm package, which provides the foundation for creating a WebSocket server that can send and receive real-time events between the backend and all connected browser clients.
+Line 2: Imports the Game class from the models directory, which will be used to create and manage game room instances that track players, pieces, and match status.
+Line 3: Imports the Player class from the models directory, which will be used to create individual player instances whenever someone joins a room.
+Line 5: Creates a new Socket.IO server instance that listens for incoming connections on port 4000. This is the main networking engine that handles all real-time communication between the server and every connected browser.
+Line 6: Configures the Cross-Origin Resource Sharing (CORS) policy to allow connections from any origin by setting 'origin' to '*'. This is necessary because the frontend development server (Vite on port 5173) runs on a different port than the backend, and without this setting the browser would block the connection.
+Line 7: Closes the CORS configuration object and the Socket.IO server constructor call.
+Line 9: Creates a global JavaScript Map called 'games' that stores all active game rooms. Each entry uses the room name as the key and the corresponding Game instance as the value, allowing instant lookup of any room by its name.
+Line 11: Defines the 'broadcastRooms' helper function, which is a small utility that pushes the current list of active room names to every connected client so their lobby screen stays up to date.
+Line 12: Emits the 'activeRooms' event to every connected socket using io.emit(), sending an array of all room name strings extracted from the games Map using Array.from(). This allows every client's Home screen to display the latest available rooms.
+Line 13: Closes the broadcastRooms helper function body.
+Line 15: Registers the main 'connection' event listener on the Socket.IO server, which fires automatically every time a new browser tab opens the application and establishes a WebSocket connection. The callback receives the individual 'socket' object for that specific client.
+Line 16: Logs the newly connected socket's unique ID to the server's terminal console, confirming that the network handshake was successful and the client is now ready to send and receive events.
+Line 17: Immediately sends the current list of active room names to the newly connected client by emitting 'activeRooms', so they can see available games in the lobby without having to request it first.
+Line 19: Registers a listener for the 'getRooms' event, which allows any client to manually request a fresh copy of the active room list at any time. When received, it calls broadcastRooms() to send the updated list to all clients.
+Line 21: Registers a listener for the 'joinRoom' event, which fires when a user submits the room form on the lobby screen or navigates to a room URL. The callback receives an object containing the room name and the player's chosen alias.
+Line 22: Starts a loop that iterates through every active game room in the Map, checking if the connecting player is already registered in a different room from the one they are trying to join. This prevents duplicate player entries across rooms.
+Line 23: Checks whether the player's socket ID exists in any room other than the one they are requesting. This catches the case where someone switches rooms without properly leaving the previous one.
+Line 24: If the player is found in a different room, removes them from that room's player list and forces the socket to leave that Socket.IO room group, cleaning up their old presence.
+Line 25: Checks if the old room is now empty after the removal and deletes it from the Map if so. If other players remain, emits 'gameStatus' to notify them that a participant has left, updating their rival cards.
+Line 26: Closes the for-loop body that searched through rooms for duplicate registrations.
+Line 27: Closes the cleanup block that handled cross-room migration.
+Line 28: Checks whether the requested room name already exists in the games Map. If it does not exist, creates a brand new Game instance with that room name and stores it in the Map, effectively creating a fresh room for the first time.
+Line 29: Retrieves the Game instance corresponding to the requested room name from the Map, so the following code can add the player to it.
+Line 30: Searches the room's existing player list to check if someone with the exact same name is already registered. This handles the reconnection scenario where a player refreshes their browser or temporarily loses connection.
+Line 31: If a player with the same name is found, updates their socket ID to the new connection handle and syncs them with the current game state instead of creating a duplicate entry. The function then returns early to skip creating a new player.
+Line 32: Creates a new Player instance using the current socket ID and the chosen alias name, which initializes all their properties (board, score, flags) to default values.
+Line 33: Checks whether the room's match status is currently 'IN_GAME', meaning a match is already in progress. This is the spectator gate that determines whether the new arrival can participate or must watch.
+Line 34: If a match is running, immediately sets the newcomer's 'isGameOver' flag to true on the server, preventing their inputs from affecting the active game and ensuring they cannot win the current round.
+Line 35: Also sets the newcomer's 'isSpectator' flag to true, which explicitly marks them as a non-competitor for win/loss calculations so that their presence does not incorrectly trigger end-of-match logic.
+Line 36: Closes the if-block that handled the spectator assignment for mid-match joiners.
+Line 37: Adds the new Player instance to the room's player list using addPlayer(), joins the socket to the Socket.IO room group for targeted broadcasting, and emits 'gameStatus' to all room members so everyone's UI updates to show the new participant.
+Line 38: Calls the broadcastRooms() helper to update the lobby screen on all connected clients with the latest room list, since a new room may have been created.
+Line 39: Closes the 'joinRoom' event listener callback.
+Line 40: Registers a listener for the 'leaveRoom' event, which fires when a user navigates away from the game room screen back to the lobby or when the component unmounts.
+Line 41: Retrieves the Game instance for the specified room name from the games Map.
+Line 42: Checks whether the game room actually exists before attempting to modify it. This guard prevents crashes if the leave event arrives for a room that has already been deleted.
+Line 43: Removes the player from the room's player list, detaches the socket from the Socket.IO room group, and either deletes the room (if empty) or emits 'gameStatus' to update the remaining players' UI.
+Line 44: Calls the broadcastRooms() helper to refresh the lobby list on all clients, reflecting any room deletion.
+Line 45: Closes the existence check if-block for the leaveRoom handler.
+Line 46: Closes the 'leaveRoom' event listener callback.
+Line 47: Registers a listener for the 'startGame' event, which fires when the room leader clicks the Start Game or Restart Game button.
+Line 48: Retrieves the Game instance for the room specified in the event payload.
+Line 49: Performs an authority check that verifies two conditions: the room exists in the Map, AND the player who sent the event is flagged as 'isLeader' in the room's player list. Only the leader is allowed to start or restart matches.
+Line 50: Calls the game's .start() method, which sets the room status to 'IN_GAME', generates the 5,000-piece sequence, and resets every player's board, score, and flags to default values.
+Line 51: Emits the 'gameStarted' event to all sockets in the room, transmitting the complete piece sequence so every client's Redux store loads the same shapes in the same order.
+Line 52: Emits 'gameStatus' to all room members, which updates their match phase to 'IN_GAME' and triggers their frontends to enable gravity, activate keyboard listeners, and show the game board.
+Line 53: Calls broadcastRooms() to update the lobby on all clients, since the room's status has changed from 'WAITING' to 'IN_GAME'.
+Line 54: Closes the authority check if-block that validated the leader's permission.
+Line 55: Closes the 'startGame' event listener callback.
+Line 56: Registers a listener for the 'updateBoard' event, which fires every time a player's board changes due to piece movement, landing, line clearing, or penalty injection.
+Line 57: Finds the specific Player object in the room's player list whose socket ID matches the sender, then updates their server-side board and score records with the latest values from the event payload.
+Line 58: Broadcasts the 'opponentUpdate' event to all other sockets in the room (using socket.to() to exclude the sender), transmitting the updated board and score so rival clients can repaint their miniature opponent grid displays.
+Line 59: Closes the 'updateBoard' event listener callback.
+Line 60: Registers a listener for the 'sendPenalty' event, which fires when a player clears more than one line at once and earns the right to attack rival boards.
+Line 61: Broadcasts the 'receivePenalty' event to all other sockets in the room, carrying the count of penalty lines that will be injected as grey indestructible rows at the bottom of each rival's board.
+Line 62: Closes the 'sendPenalty' event listener callback.
+Line 63: Registers a listener for the 'gameOver' event, which fires when a player's newly spawned piece immediately collides at the top of the board, indicating their stack has reached the ceiling.
+Line 64: Retrieves both the Game instance for the room and the specific Player object whose socket ID matches the sender, so the server can mark them as dead and check if the match is over.
+Line 65: Checks whether the player was found in the room's registry. This guard prevents crashes if the gameOver event arrives after the player has already been removed from the room.
+Line 66: Sets the player's 'isGameOver' flag to true on the server, officially recording their death so they are excluded from the list of alive players used in victory calculations.
+Line 67: Creates an array of all players whose 'isGameOver' flag is still false, representing the survivors who are still actively playing the match.
+Line 68: Checks whether the number of survivors is 1 or fewer. If only one player remains alive (or everyone is dead), the match is over and a winner needs to be determined.
+Line 69: Sets the room's master status to the string 'FINISHED', which stops the game loop and causes all clients to display their end-of-match overlays.
+Line 70: Creates a filtered list of eligible competitors by excluding anyone whose 'isSpectator' flag is true, since spectators who joined mid-match should not be considered for the winner determination.
+Line 71: Checks whether the match had more than one eligible competitor. In a solo-player room, there is no need for win/loss logic because the only player was competing against themselves.
+Line 72: Determines the winner using a conditional: if exactly one player is still alive, they are declared the winner by name. If nobody is alive (all died on the same tick), the winner is determined by finding the eligible competitor with the highest score using a reduce() comparison.
+Line 73: Calls broadcastRooms() to update the lobby list, reflecting the room's new 'FINISHED' status.
+Line 74: Closes the if-block that handled match termination and winner determination.
+Line 75: Emits the final 'gameStatus' event to all room members, transmitting the updated player list, 'FINISHED' status, and winner name so every client can display the appropriate 'YOU WIN' or 'GAME OVER' overlay.
+Line 76: Closes the existence check if-block that guarded the player lookup.
+Line 77: Closes the 'gameOver' event listener callback.
+Line 78: Registers a listener for the 'disconnect' event, which fires automatically when a browser tab is closed, the internet connection drops, or the user navigates away without properly leaving the room.
+Line 79: Starts a loop that iterates through every active game room in the Map, searching for the room that contained the disconnected socket ID.
+Line 80: Searches the current room's player list for a player whose socket ID matches the disconnected client. If found, the variable holds a reference to that player's entry.
+Line 81: Checks whether the player was found in this particular room. If not, the loop continues to the next room.
+Line 82: Removes the player from the room's model using removePlayer(), which also handles automatic leadership succession if the departing player was the leader.
+Line 83: Checks whether the room's player list is now empty after the removal, meaning the last person has left.
+Line 84: Deletes the empty room from the games Map to free up memory and remove it from the lobby list, since there is no reason to keep a room with no players.
+Line 85: If players remain in the room after the disconnection, this else branch handles the ongoing game state.
+Line 86: Checks whether all remaining players have their 'isGameOver' flag set to true, which means the disconnecting player was the last alive competitor and the match should end.
+Line 87: Sets the room's status to 'FINISHED' to formally end the match for the remaining players.
+Line 88: Closes the if-block that handled match termination due to the last active player disconnecting.
+Line 89: Emits 'gameStatus' to all remaining room members so their UI updates to reflect the departure, updated rival cards, and potential match termination.
+Line 90: Closes the if-else block that handled empty-room deletion versus ongoing-room updates.
+Line 91: Calls broadcastRooms() to update the lobby list for all clients, reflecting the room deletion or player count change.
+Line 92: Breaks out of the room search loop since the disconnected player has been found and handled, so there is no need to check the remaining rooms.
+Line 93: Closes the if-block that confirmed the player was found in this room.
+Line 94: Closes the for-loop body that iterated through active rooms looking for the disconnected player.
+Line 95: Closes the 'disconnect' event listener callback.
+Line 96: Closes the main 'connection' event listener that wraps all individual event handlers.
+Line 97: Prints a startup confirmation message to the server's terminal console, indicating that the Socket.IO server is successfully running and listening for connections on port 4000.
+
+=========================================================
+FILE FIVE: client/src/logic/tetris.js
+The Pure Mechanics of the 2D Physics Engine
+=========================================================
+
+Line 1: Exports the constant COLS with a value of 10, which defines the horizontal width of the Tetris board in cells. Every function in this file and every board-rendering component on the frontend uses this value to know how wide the playing field is.
+Line 2: Exports the constant ROWS with a value of 20, which defines the vertical height of the Tetris board in cells. This determines how tall the grid is and at what point the floor collision boundary is reached.
+Line 4: Exports the 'createEmptyBoard' function, which uses Array.from() to build a fresh 2D array consisting of 20 inner arrays, each containing 10 zeros. This produces a completely blank game board where every cell is empty, used whenever a new match starts or a player resets.
+Line 6: Exports the 'checkCollision' function, which takes three arguments: the current board grid, the falling piece's shape matrix, and the target position {x, y}. This function is the gatekeeper for all movement and rotation in the game, answering the question "would this piece overlap with anything if placed here?"
+Line 7: Opens the outer for-loop that iterates through each row of the piece's shape matrix from top to bottom, using the variable 'y' to track which row of the piece is currently being examined.
+Line 8: Opens the inner for-loop that iterates through each cell within the current piece row from left to right, using the variable 'x' to track which column of the piece is being examined.
+Line 9: Checks whether the current cell in the piece matrix contains a non-zero value (meaning it is a solid block rather than empty space). Only solid blocks need to be tested for collisions, so empty cells within the piece shape are skipped entirely.
+Line 10: Opens the compound conditional statement that tests four separate boundary and overlap conditions. If any single one of these conditions is true, the proposed movement is illegal.
+Line 11: Tests whether the target x-coordinate (the piece's column offset plus the cell's relative x position) would be less than zero, meaning the block would extend past the left wall of the board.
+Line 12: Tests whether the target x-coordinate would be equal to or greater than 10 (the board width), meaning the block would extend past the right wall of the board.
+Line 13: Tests whether the target y-coordinate (the piece's row offset plus the cell's relative y position) would be equal to or greater than 20 (the board height), meaning the block would extend below the floor of the board.
+Line 14: Tests whether the cell on the board at the target coordinates already contains a non-zero value, meaning another piece has already been placed there. This is the overlap detection that prevents pieces from passing through each other.
+Line 15: Closes the compound conditional expression that combined the four boundary and overlap checks with logical OR operators.
+Line 16: Returns the boolean value true immediately, signaling to the caller that the proposed position is invalid because at least one of the piece's solid blocks would violate a boundary or overlap with an existing block.
+Line 17: Closes the if-block that handles collision detection for a single solid cell, ending the check for this particular block within the piece shape.
+Line 18: Closes the inner for-loop body that iterated through the columns of the current piece row, moving on to the next cell or exiting if all cells in this row have been checked.
+Line 19: Closes the outer for-loop body that iterated through the rows of the piece matrix, moving on to the next row or exiting if all rows have been checked without finding any collision.
+Line 20: Closes the main function body structure after all loops have completed without returning true, meaning every solid block in the piece passed all four boundary and overlap checks.
+Line 21: Returns the boolean value false, signaling to the caller that the proposed position is completely safe and the piece can be moved or rotated to the target coordinates without any conflicts.
+Line 22: Closes the 'checkCollision' function definition with its final curly brace.
+Line 24: Exports the 'rotatePiece' function, which takes a piece object and produces a new object with the shape matrix rotated 90 degrees clockwise. This is the core transformation behind the ArrowUp key action.
+Line 25: Performs the matrix transposition step by using the map() method on the first row of the shape to iterate through column indices, then for each column index, it maps through all rows to collect the values at that column position. This effectively swaps rows and columns in the 2D array.
+Line 26: Applies the reverse() method to each transposed row, which flips the order of elements within each row. The combination of transposition followed by reversal is the standard algorithm for achieving a 90-degree clockwise rotation of a 2D matrix.
+Line 27: Closes the map operation that performed the transposition and reversal, completing the matrix rotation calculation.
+Line 28: Returns a new object that copies all existing properties from the original piece (like type and color) using the spread operator, but replaces the 'shape' property with the newly rotated matrix. This creates a fresh piece object without modifying the original.
+Line 29: Closes the 'rotatePiece' function definition with its final curly brace.
+Line 31: Exports the 'clearLines' function, which scans the board for completed rows (rows where every cell is filled) and removes them, shifting everything above downward to fill the gaps.
+Line 32: Uses the array filter() method to create a new array containing only the rows that should survive the clear operation. A row survives if it contains at least one cell with a value of 0 (meaning it has an empty space and is not fully completed), OR if it contains any cell with the value 'indestructible' (penalty rows from rival attacks that cannot be cleared by normal line completions).
+Line 33: Calculates how many lines were cleared by subtracting the length of the filtered array from the original board height of 20. If the board had 20 rows and the filtered result has 18, then 2 lines were cleared.
+Line 34: Generates an array of replacement empty rows to fill in the space left by the cleared lines. Each replacement row is a new 10-element array filled with zeros, and the number of replacement rows equals the number of lines that were cleared.
+Line 35: Opens the return statement that will hand back the result object containing both the reconstructed board and the clear count.
+Line 36: Constructs the new board by concatenating the replacement empty rows on top of the filtered surviving rows using the spread operator. This pushes everything downward exactly as Tetris requires: cleared lines disappear, blocks above drop down, and fresh empty rows appear at the top.
+Line 37: Includes the 'linesCleared' count in the returned object so the caller can use it for score calculations (100 points per line) and penalty mechanics (sending attack lines to rivals when clearing more than one line at once).
+Line 38: Closes the returned result object containing the board and linesCleared properties.
+Line 39: Closes the 'clearLines' function definition with its final curly brace.
+Line 41: Exports the 'mergePiece' function, which permanently stamps a falling piece's colored blocks onto the board grid. This is called when a piece lands and becomes part of the static landscape.
+Line 42: Creates a deep clone of the board by mapping each row and spreading its elements into a new array. This ensures the original board array is not mutated directly, which is required by Redux's immutability rules for proper state change detection.
+Line 43: Opens the outer for-loop that iterates through each row of the piece's shape matrix, walking through the piece from top to bottom.
+Line 44: Opens the inner for-loop that iterates through each cell within the current piece row, walking through the piece from left to right.
+Line 45: Checks whether the current cell in the piece shape matrix contains a non-zero value, meaning it is a solid block that needs to be stamped onto the board. Empty cells within the piece shape (the zeros) are skipped.
+Line 46: Writes the piece's color string (such as 'cyan', 'red', or 'purple') into the corresponding cell of the cloned board at the coordinates calculated by adding the piece's position offset to the cell's relative position within the shape matrix.
+Line 47: Closes the if-block that filtered for solid cells, ending the conditional stamp for this particular block.
+Line 48: Closes the inner for-loop body that iterated through the columns of the current piece row.
+Line 49: Closes the outer for-loop body that iterated through the rows of the piece shape matrix.
+Line 50: Returns the cloned and modified board matrix, which now contains the permanently stamped piece blocks alongside all previously placed blocks.
+Line 51: Closes the 'mergePiece' function definition with its final curly brace.
+Line 53: Exports the 'addPenaltyLinesToBoard' function, which handles incoming attack lines sent by a rival player who cleared multiple rows. This function injects grey indestructible rows at the bottom of the target player's board.
+Line 54: Creates a deep clone of the board grid using the same map-and-spread technique to avoid mutating the original Redux state directly.
+Line 55: Uses the splice() method to remove the topmost 'lines' number of rows from the cloned board, making room at the bottom for the incoming penalty rows. This means the player loses their top rows, pushing their entire stack downward.
+Line 56: Opens a for-loop that iterates once for each penalty line that needs to be added, controlled by the 'lines' parameter passed from the socket event.
+Line 57: Creates a new 10-element array where every cell is filled with the string 'indestructible', forming a solid grey row that spans the full width of the board. These rows cannot be cleared by normal line completion mechanics.
+Line 58: Picks a random column index between 0 and 9 using Math.random() and Math.floor(), then sets that single cell to 0 (empty). This creates an escape hole in the penalty row so the board remains technically playable and the player is not instantly trapped.
+Line 59: Pushes the penalty row (with its single escape hole) to the end of the board array, placing it at the very bottom of the playing field where it serves as an obstacle the player must work around.
+Line 60: Closes the for-loop body that generated and appended each individual penalty row.
+Line 61: Returns the modified board grid with the penalty rows added at the bottom and the oldest rows removed from the top.
+Line 62: Closes the 'addPenaltyLinesToBoard' function definition with its final curly brace.
+
+=========================================================
+FILE SIX: client/src/store.js
+The Redux Data Store & Logic Reducers
+=========================================================
+
+Line 1: Imports the 'createSlice' utility from the Redux Toolkit library, which provides a simplified way to define a chunk of Redux state along with all its reducer functions and auto-generated action creators in a single declaration.
+Line 2: Imports the 'addPenaltyLinesToBoard' function from the tetris physics module, which will be called inside the penalty reducer to inject attack lines into the player's board when a rival clears multiple rows.
+Line 4: Declares the 'initialState' object, which is the complete blueprint of the application's memory at the moment it first loads. Every property defined here represents one piece of data that the entire application can read from and write to through Redux dispatches.
+Line 5: Sets the 'room' property to an empty string, which will later hold the name of the game room the player has joined, taken from the URL parameters.
+Line 6: Sets the 'name' property to an empty string, which will later hold the player's chosen alias, also taken from the URL parameters.
+Line 7: Uses Array.from() to generate a blank 20-row by 10-column zero-filled matrix as the default starting board, representing an empty Tetris grid with no placed blocks.
+Line 8: Sets the 'pieces' property to an empty array, which will later hold the complete sequence of 5,000 Tetromino shapes sent by the server when a match begins.
+Line 9: Sets the 'currentPiece' property to null, indicating that no piece is currently active on the board. This gets populated with the first piece from the sequence when a game starts.
+Line 10: Sets the 'nextPieces' property to an empty array, which will hold the upcoming pieces in the queue after the current one, allowing the game to preview what comes next.
+Line 11: Sets the 'score' property to 0, establishing the starting point for the numeric counter that increases as the player clears lines during a match.
+Line 12: Sets the 'isGameOver' property to false, indicating the player is alive. This flips to true when a newly spawned piece immediately collides at the top of the board.
+Line 13: Sets the 'players' property to an empty array, which will hold the list of all participants in the room (including rivals) with their names, scores, boards, and status flags.
+Line 14: Sets the 'status' property to the string 'WAITING', which controls the game phase displayed in the UI. The three possible values are 'WAITING' (lobby), 'IN_GAME' (active play), and 'FINISHED' (match over).
+Line 15: Sets the 'winner' property to an empty string, which will hold the name of the match champion once the server determines who won.
+Line 16: Closes the initialState object definition with its curly brace, completing the full blueprint of the application's default memory layout.
+Line 18: Calls createSlice() to define the 'gameSlice', which bundles together the state name, default values, and all the reducer functions that can modify this state in response to dispatched actions.
+Line 19: Sets the slice name to the string 'game', which Redux Toolkit uses as a prefix for all auto-generated action type strings (for example 'game/setRoom').
+Line 20: Passes the initialState object defined above as the starting values for this slice, so the Redux store begins with a blank board, zero score, and waiting status.
+Line 21: Opens the 'reducers' object, which contains all the named functions that define how each piece of state can be modified. Each function receives the current state and an action payload, and directly mutates the state draft (which is safe because Redux Toolkit uses Immer internally to handle immutability).
+Line 22: Defines the 'setRoom' reducer, which takes the room name string from the action payload and overwrites the current room value in state. This is called when the player navigates to a game room URL.
+Line 23: Defines the 'setName' reducer, which takes the player's alias string from the action payload and overwrites the current name value in state. This is called alongside setRoom during room navigation.
+Line 24: Defines the 'setBoard' reducer, which takes a complete 20x10 board matrix from the action payload and replaces the entire board in state. This is called after line clears, piece merges, and penalty injections.
+Line 25: Opens the 'setPieces' reducer, which handles the complex task of receiving the server's piece sequence and splitting it into the active piece, the preview queue, and the full buffer.
+Line 26: Stores the entire piece array from the action payload into state.pieces, saving the full 5,000-piece sequence that all players share for synchronized gameplay.
+Line 27: Takes the first element (index 0) of the received array and assigns it to state.currentPiece, promoting that shape to the active position that the player will control on the board.
+Line 28: Takes all elements from index 1 onward and assigns them to state.nextPieces, creating the preview queue that shows the player what shapes are coming up after the current one.
+Line 29: Resets state.winner to an empty string, clearing any victory overlay text from a previous round so it does not persist into the new match.
+Line 30: Closes the setPieces reducer function body, completing the piece distribution logic.
+Line 31: Opens the 'resetOpponentBoards' reducer, which is called at the start of a new match to wipe all rival players' board and score data from the previous round.
+Line 32: Iterates through every player object in the state.players array using a forEach loop, visiting each rival's data entry one by one.
+Line 33: Replaces each rival player's board with a fresh 20x10 zero-filled matrix, erasing their previous game state so their miniature board display starts clean for the new round.
+Line 34: Resets each rival player's score to 0 so their score display in the opponent card reads zero at the start of the new match.
+Line 35: Closes the forEach loop body that iterated through the rival players.
+Line 36: Closes the resetOpponentBoards reducer function body, completing the rival state cleanup logic.
+Line 37: Defines the 'setScore' reducer, which takes a numeric value from the action payload and overwrites the current score in state. This is called after every line clear with the updated cumulative total.
+Line 38: Defines the 'setGameOver' reducer, which takes a boolean value from the action payload and overwrites the isGameOver flag in state. This is called both when the player dies (true) and when a new match resets their status (false).
+Line 39: Defines the 'setPlayers' reducer, which takes the complete player list array from the server's gameStatus broadcast and replaces the entire players array in state. This keeps the local client in sync with who is in the room and their current statuses.
+Line 40: Defines the 'setStatus' reducer, which takes a status string ('WAITING', 'IN_GAME', or 'FINISHED') from the action payload and overwrites the match phase in state. This controls which UI elements are visible and whether gravity is active.
+Line 41: Defines the 'setWinner' reducer, which takes the winner's name string from the action payload and stores it in state.winner. This triggers the victory or defeat overlay on the board and, for the winner, the confetti celebration effect.
+Line 42: Opens the 'updateOpponent' reducer, which processes real-time board and score updates received from rival players via the opponentUpdate socket event.
+Line 43: Searches through the state.players array using the find() method to locate the specific rival whose socket ID matches the sender ID included in the action payload. This ensures the update is applied to the correct opponent's display.
+Line 44: Checks whether a matching player was found in the array. If the player disconnected or was removed from the list before the update arrived, this guard prevents a crash from trying to modify a non-existent entry.
+Line 45: Overwrites the matched rival player's board property with the new board matrix from the payload, causing their miniature board display in the UI to immediately reflect their latest piece placements and line clears.
+Line 46: Overwrites the matched rival player's score property with the new score value from the payload, updating the score counter shown below their miniature board in the opponent card.
+Line 47: Closes the if-block that guarded the rival update, ensuring no modifications are attempted if the player was not found.
+Line 48: Closes the updateOpponent reducer function body, completing the real-time rival synchronization logic.
+Line 49: Opens the 'addPenalty' reducer, which is triggered when the receivePenalty socket event delivers attack lines from a rival who cleared multiple rows.
+Line 50: Calls the imported addPenaltyLinesToBoard function, passing the current board state and the number of penalty lines from the action payload, then assigns the returned modified board (with grey indestructible rows added at the bottom and top rows removed) back to state.board.
+Line 51: Closes the addPenalty reducer function body, completing the attack damage processing logic.
+Line 52: Closes the reducers object that contained all the named state modification functions for the game slice.
+Line 53: Closes the createSlice() call and its configuration object, finalizing the definition of the gameSlice with all its reducers, initial state, and auto-generated action creators.
+Line 55: Opens the destructuring export statement that extracts the auto-generated action creator functions from gameSlice.actions so they can be imported individually by components.
+Line 56: Exports the action creators for setRoom, setName, setBoard, and setPieces, making them available for dispatch calls in GameRoom.jsx and other components that need to update room info and piece sequences.
+Line 57: Exports the action creators for setScore, setGameOver, setPlayers, setStatus, and updateOpponent, covering score tracking, mortality, room membership, match phase, and rival board synchronization.
+Line 58: Exports the action creators for addPenalty, resetOpponentBoards, and setWinner, handling attack damage, match resets, and victory announcements.
+Line 59: Closes the destructuring export statement, completing the list of available action creators.
+Line 61: Default-exports gameSlice.reducer, which is the single combined reducer function that Redux Toolkit generated from all the individual reducers defined above. This is imported by main.jsx and passed to configureStore to create the application's global Redux store.
+
+=========================================================
+FILE SEVEN: client/src/components/Board.jsx
+The Grid visualization Component
+=========================================================
+
+Line 1: Imports the React library, which is required for writing JSX syntax and defining functional components that React can render to the browser DOM.
+Line 3: Declares the Board functional component, which accepts a single 'board' prop containing a 20x10 matrix of cell values. This component is responsible for converting that raw data matrix into a visible colored grid on screen.
+Line 4: Opens the return statement that produces the JSX tree representing the visual board layout.
+Line 5: Renders the outermost container div that wraps the entire board grid, serving as the boundary element that receives all the board-level styling.
+Line 6: Applies 'display: flex' to the container, enabling the flexbox layout model that controls how the child row elements are arranged within the board.
+Line 7: Sets 'flexDirection: column' to stack the row containers vertically from top to bottom, matching the natural top-down layout of a Tetris playing field.
+Line 8: Sets a fixed width of 200 pixels for the board container, which combined with the 10 cells per row means each cell will be exactly 20 pixels wide.
+Line 9: Sets a fixed height of 400 pixels for the board container, which combined with the 20 rows means each cell will be exactly 20 pixels tall, maintaining a perfect square aspect ratio for each block.
+Line 10: Adds a 2-pixel solid border with the color #333 (dark gray) around the entire board, creating a visible frame that separates the playing field from the surrounding page background.
+Line 11: Sets the background color to #111 (very dark, near-black), which provides maximum visual contrast against the brightly colored Tetromino blocks that will be placed on the grid.
+Line 12: Closes the inline style object for the board container, completing all the visual properties for the outer wrapper.
+Line 13: Calls the map() method on the board array to iterate through all 20 rows, generating a flex container div for each row. The callback receives the row data and its vertical index 'y'.
+Line 14: Renders a div for each row with 'display: flex' to arrange the 10 cells horizontally, and assigns the vertical index 'y' as the React key prop to enable efficient DOM reconciliation when the board state changes.
+Line 15: Calls map() on the current row array to iterate through all 10 cells, generating a styled div for each individual block. The callback receives the cell value and its horizontal index 'x'.
+Line 16: Renders a div for each cell using a composite key string 'y-x' (like '3-7') to uniquely identify every block on the board for React's virtual DOM diffing algorithm.
+Line 17: Applies 'flex: 1' to each cell, which tells the flexbox engine to distribute the available row width equally among all 10 cells, ensuring each one occupies exactly one-tenth of the 200-pixel row width.
+Line 18: Adds a 1-pixel solid border with the color rgba(255,255,255,0.05) (nearly invisible white) around each cell, creating a faint grid pattern that makes individual cell boundaries visible even when they are empty.
+Line 19: Determines the background color for the cell using a ternary expression: if the cell value is 0 (empty), the background is set to 'transparent' so the dark board background shows through. If the cell contains a non-zero value (a color string), it enters the color mapping logic to translate that string into a hex color code.
+Line 20: Maps the string 'grey' to the hex color #444 (medium-dark gray), which is used for generic grey blocks that appear in certain board states.
+Line 21: Maps the string 'indestructible' to the hex color #555 (slightly lighter gray), which is used for penalty rows sent by rival players that cannot be cleared through normal line completion.
+Line 22: Maps the string 'cyan' to the hex color #00f0f0 (bright cyan/turquoise), which is the signature color of the I-piece (the long straight bar).
+Line 23: Maps the string 'blue' to the hex color #0000f0 (deep blue), which is the signature color of the J-piece (the left-hooking L-shape).
+Line 24: Maps the string 'orange' to the hex color #f0a000 (warm orange), which is the signature color of the L-piece (the right-hooking L-shape).
+Line 25: Maps the string 'yellow' to the hex color #f0f000 (bright yellow), which is the signature color of the O-piece (the square block).
+Line 26: Maps the string 'green' to the hex color #00f000 (bright green), which is the signature color of the S-piece (the right-stepping zig-zag).
+Line 27: Maps the string 'purple' to the hex color #a000f0 (vivid purple), which is the signature color of the T-piece (the T-shape with a centered top point).
+Line 28: Maps the string 'red' to the hex color #f00000 (bright red), which is the signature color of the Z-piece (the left-stepping zig-zag). If none of the color strings match, the fallback default color is #888 (medium gray).
+Line 29: Closes the color mapping conditional chain, completing the translation from color name strings to hex codes for rendering.
+Line 30: Applies a box-shadow effect using 'inset 1px 1px 2px rgba(255,255,255,0.3)' only when the cell contains a solid block (non-zero value). This creates a subtle inner highlight that gives each colored block a three-dimensional beveled appearance, making the pieces look raised from the board surface.
+Line 31: Closes the inline style object for the individual cell div, completing all visual properties for this single block.
+Line 32: Closes the inner map() callback that generated the div for a single cell, ending this iteration of the cell-level loop.
+Line 33: Closes the outer map() callback that generated the flex container for a single row, ending this iteration of the row-level loop.
+Line 34: Closes the JSX expressions for both the cell mapping and row mapping operations, completing the nested loop structure that transforms the 20x10 data matrix into 200 individual styled div elements.
+Line 35: Closes the outermost board container div, ending the visual wrapper that holds all 20 rows and their contained cells.
+Line 36: Closes the return statement of the Board component, completing the JSX tree definition.
+Line 37: Closes the Board function body, ending the component definition.
+Line 39: Exports the Board component as the default module export, making it available for import by GameRoom.jsx (where it renders the player's main board and each rival's miniature board).
+
+=========================================================
+FILE EIGHT: client/src/components/GameRoom.jsx
+The Master Match Controller
+=========================================================
+
+Line 1: Imports several React hooks from the React library: useEffect for running code when the component loads or updates, useState for creating local state variables, useCallback for caching functions so they are not recreated on every render, and useRef for creating a persistent reference container that survives re-renders without triggering them.
+Line 2: Imports the useDispatch and useSelector hooks from react-redux. useDispatch gives the component the ability to send actions that update the store's data, and useSelector lets it read values from the global Redux store.
+Line 3: Imports the 'io' function from the socket.io-client library, which is used to establish the real-time WebSocket connection to the server.
+Line 4: Imports the Confetti component from the react-confetti library, which renders a burst of colorful falling particles on screen to celebrate the match winner.
+Line 5: Imports the useWindowSize hook from react-use, which returns the current width and height of the browser window so the confetti effect can fill the entire visible area.
+Line 6: Imports the useParams and useNavigate hooks from react-router-dom. useParams extracts the room name and player name from the URL, and useNavigate provides a function to redirect the browser to a different page.
+Line 7: Imports the Board component from the same components directory, which is responsible for rendering the 20x10 colored grid display.
+Line 8: Opens a multi-line import statement that pulls in all of the Redux action creator functions from the store module. The opening curly brace starts the list of named imports that continues across the next two lines.
+Line 9: First part of the action creator import list, bringing in setRoom, setName, setBoard, setPieces, and setScore. These handle updating the room name, player name, board grid, piece sequence, and score in the Redux store.
+Line 10: Second part of the action creator import list, bringing in setGameOver, setPlayers, setStatus, updateOpponent, addPenalty, resetOpponentBoards, and setWinner. These handle the alive/dead flag, player list, match phase, rival board updates, penalty lines, opponent resets, and winner name.
+Line 11: Closes the multi-line import statement with a closing curly brace and specifies '../store' as the source module where all these action creators are defined.
+Line 12: Imports all the physics helper functions from the tetris.js logic file: checkCollision for testing if a position is valid, rotatePiece for turning shapes 90 degrees, mergePiece for stamping pieces onto the board, clearLines for removing completed rows, and createEmptyBoard for generating blank grids.
+Line 13: Imports the singleton socket instance from the socket.js file, which provides the shared WebSocket connection used to communicate with the server.
+Line 15: Declares the GameRoom functional component, which is the main game screen where active gameplay takes place, including the board display, keyboard controls, gravity engine, opponent views, and all socket event handling.
+Line 16: Calls the useParams() hook to extract the 'room' and 'name' values from the current browser URL. For example, if the URL is '/myroom/alice', room would be 'myroom' and name would be 'alice'.
+Line 17: Calls useNavigate() and stores the returned function, which will be used to redirect the player back to the lobby screen if they leave the room or if the URL parameters are missing.
+Line 18: Calls useDispatch() and stores the returned dispatch function, which is used to send action objects to the Redux store whenever the component needs to update any piece of shared application state.
+Line 19: Calls useSelector() to read the entire 'game' slice from the Redux store, giving the component access to all stored values including the board, pieces, score, players, status, and winner.
+Line 20: Creates a local state variable called 'pos' using useState, initialized to {x: 3, y: 0}. This tracks the current position of the falling piece on the board, where x:3 places it near the center of the 10-column grid and y:0 starts it at the very top row.
+Line 21: Creates a local state variable called 'lockDelay' using useState, initialized to false. This flag controls the grace period that gives the player a brief moment to slide a piece left or right after it touches the ground before it permanently locks into place.
+Line 22: Calls the useWindowSize() hook to get the current browser window width and height, which are passed to the Confetti component so the celebration particles can fill the entire screen.
+Line 23: Creates a mutable reference container called 'dropRef' using useRef, initialized to null. This ref stores the latest version of the gravity drop function so the gravity timer can always call the most current version without needing to be restarted every time the function changes.
+Line 25: Opens a useEffect hook that runs when the GameRoom component first loads, handling all the initial setup like joining the room, registering socket listeners, and syncing URL parameters to the Redux store.
+Line 26: Checks whether the room or name URL parameters are missing or empty. If someone navigates directly to an incomplete URL without both a room name and player name, the component cannot function properly.
+Line 27: If either parameter is missing, calls the navigate function to redirect the browser back to the root path '/', which loads the Home lobby screen where they can enter proper values.
+Line 28: Returns early from the useEffect callback to stop any further setup code from running, since the player is being redirected away from this screen.
+Line 29: Closes the if-block that checked for missing URL parameters.
+Line 30: Dispatches the setRoom and setName actions to save the URL parameters into the Redux store, making the room name and player alias available to all other components in the application.
+Line 31: Dispatches setBoard with a freshly created empty 20x10 grid and setScore with 0, ensuring the player starts with a clean board and zero points every time they enter a room.
+Line 33: Defines a local function called 'join' that emits the 'joinRoom' socket event to the server, sending the room name and player name so the server can register this player in the correct game room.
+Line 34: Checks whether the socket connection is already established by testing socket.connected. If the connection is already live, it calls the join function immediately so the player enters the room without waiting.
+Line 35: Registers a listener for the 'connect' socket event, which fires whenever the socket successfully connects or reconnects to the server. This ensures the player automatically rejoins the room if their internet connection drops and recovers.
+Line 37: Registers a listener for the 'gameStatus' socket event, which the server sends whenever the room's state changes, such as when players join, leave, die, or when a match starts or ends. The callback receives the data object 'd' containing the latest room information.
+Line 38: Inside the gameStatus listener, dispatches the setPlayers action with the updated player list from the server, keeping the local display of room participants in sync with the server's records.
+Line 39: Dispatches the setStatus action with the current match phase string ('WAITING', 'IN_GAME', or 'FINISHED') from the server data, so the UI knows which screen elements to show.
+Line 40: Dispatches the setWinner action with the winner's name string from the server data, or an empty string if no winner has been determined yet.
+Line 41: Searches through the received player list to find the entry whose socket ID matches this browser's connection, so the component can check whether this specific player has been marked as dead by the server.
+Line 42: If this player's entry was found in the list, dispatches setGameOver with that player's isGameOver flag value from the server, ensuring the local alive/dead status stays in sync with the server's records.
+Line 43: Closes the 'gameStatus' socket listener callback with its closing brace and parenthesis.
+Line 44: Registers a listener for the 'gameStarted' socket event, which fires when the room leader clicks Start Game and the server generates the shared piece sequence. The callback receives the piece array 'p'.
+Line 45: Inside the gameStarted listener, dispatches setPieces with the piece sequence from the server, dispatches resetOpponentBoards to clear all rival displays, and dispatches setStatus with 'IN_GAME' to switch the UI into active gameplay mode.
+Line 46: Resets all local gameplay state for the new match: dispatches setBoard with a fresh empty grid, setScore with 0, setGameOver with false to mark the player as alive, calls setPos to place the first piece at the starting position {x: 3, y: 0}, and resets lockDelay to false.
+Line 47: Closes the 'gameStarted' socket listener callback with its closing brace and parenthesis.
+Line 48: Registers a listener for the 'opponentUpdate' socket event, which fires whenever a rival player's board or score changes. When received, it dispatches the updateOpponent action to refresh that rival's miniature board display in the UI.
+Line 49: Registers a listener for the 'receivePenalty' socket event, which fires when a rival clears multiple lines and sends attack rows. When received, it dispatches the addPenalty action to inject grey indestructible rows into the local player's board.
+Line 50: Returns a cleanup function that runs when the GameRoom component is about to be removed from the screen, such as when the player navigates back to the lobby.
+Line 51: Inside the cleanup function, emits the 'leaveRoom' socket event to inform the server that this player is leaving the room, so the server can remove them from the player list and notify remaining participants.
+Line 52: Loops through an array of all five event names that were registered earlier ('connect', 'gameStatus', 'gameStarted', 'opponentUpdate', 'receivePenalty') and calls socket.off() for each one, removing every listener individually to prevent old callbacks from accumulating in memory.
+Line 53: Closes the cleanup function returned by the useEffect with its closing brace and semicolon.
+Line 54: Closes the useEffect hook and passes [dispatch, room, name] as the dependency array, meaning this setup code runs once on mount and only re-runs if the dispatch function, room name, or player name changes.
+Line 56: Defines the 'move' function wrapped in a useCallback hook for performance. This function handles all piece movement: left/right sliding, soft drops, hard drops, piece landing, line clearing, score updates, and spawning the next piece. It accepts a direction object and an optional isHardDrop flag that defaults to false.
+Line 57: Checks two conditions before processing any movement: whether a current piece actually exists in the game, and whether the player is still alive. If either condition fails, the function returns early without doing anything, preventing inputs from affecting a dead player's board.
+Line 58: Calculates the target position by adding the requested direction offsets (dir.x and dir.y) to the current piece position, creating a hypothetical new coordinate to test against the board.
+Line 59: Calls checkCollision() from the physics engine, passing the current board, the active piece's shape, and the target position. If it returns false (meaning the path is clear), the code enters this block.
+Line 60: Updates the piece's position state to the new target coordinates, making the piece visually move on the board.
+Line 61: Resets the lockDelay flag to false whenever a successful move occurs, which restarts the grace period timer and gives the player more time to adjust the piece before it locks into place.
+Line 62: Opens the else-if branch that handles collisions during downward movement (dir.y greater than 0). Horizontal collisions are ignored since they just mean the piece cannot move sideways.
+Line 64: Checks two conditions: whether lockDelay is currently false (the grace period has not started yet) and whether this was NOT a hard drop. This gate allows the grace period to activate only once per landing and skips it entirely for instant hard drops.
+Line 65: If both conditions are met, sets lockDelay to true, which will give the player about one more second to slide the piece left or right before it permanently locks down.
+Line 66: Returns early from the function, ending this move call without locking the piece. The next gravity tick or hard drop will come back and find lockDelay already true, skipping this block and proceeding to lock the piece.
+Line 67: Closes the if-block that activated the grace period by setting lockDelay and returning early.
+Line 68: Calls the mergePiece function from the physics engine, which stamps the falling piece's colored blocks onto the board grid at its current position. After this call, the piece becomes a permanent part of the board.
+Line 69: Calls the clearLines function on the merged board, which scans every row for completed lines (rows where every cell is filled) and removes them, shifting everything above downward. It returns an object with the updated board and the count of lines cleared.
+Line 71: Dispatches the setBoard action with the cleaned board (after line removal), updating the Redux store so the Board component repaints the grid with the cleared result.
+Line 72: Calculates the new score by adding the number of cleared lines multiplied by 100 to the current score. Each cleared line is worth 100 points.
+Line 73: Dispatches the setScore action with the updated score value, refreshing the score display in the UI.
+Line 76: Checks whether the player cleared more than one line in this single piece placement. Clearing multiple lines at once earns the player the right to attack rival boards with penalty rows.
+Line 77: If more than one line was cleared, emits the 'sendPenalty' socket event to the server, sending the room name and the number of lines minus one as the penalty count. The server will forward this to all other players in the room.
+Line 78: Closes the if-block that checked for multi-line clears and sent the penalty attack.
+Line 80: Retrieves the piece at index 1 from the Redux pieces array, which will become the new active falling piece after the current one has been locked into the board.
+Line 81: Tests whether the next piece would immediately collide with existing blocks at the spawn position {x: 3, y: 0} at the top-center of the board. If it does, the player's stack has reached the ceiling and the game is over for them.
+Line 82: If the spawn collision check is true, dispatches setGameOver with true to mark the player as dead in the local Redux state, which disables their controls and shows the game-over overlay.
+Line 83: Also emits the 'gameOver' socket event to inform the server that this player has died, allowing the server to update its records and check whether the match should end if only one player remains alive.
+Line 84: If the spawn collision check is false (the board has room for the next piece), this else branch continues the game normally.
+Line 85: Dispatches setPieces with the pieces array sliced from index 1 onward, which removes the piece that was just promoted to active and shifts all remaining pieces forward in the queue.
+Line 86: Calls setPos to place the new piece at the starting position {x: 3, y: 0}, centering it at the top of the board.
+Line 87: Resets lockDelay back to false so the new piece starts fresh without any leftover grace period state from the previous piece.
+Line 88: Closes the if-else block that handled either game-over (spawn collision) or game-continue (next piece loaded successfully).
+Line 89: Emits the 'updateBoard' socket event to the server, sending the current board state and score so that all rival players can see the latest changes on their miniature opponent displays.
+Line 90: Closes the else-if branch that handled vertical collisions (piece landing), completing the full decision tree that determines whether a move is free, blocked horizontally, or results in a piece locking down.
+Line 91: Closes the move function body and the useCallback wrapper, and specifies the dependency array [game, pos, dispatch, lockDelay]. React will create a new version of this function whenever any of those values change, ensuring the movement logic always works with the latest game state.
+Line 93: Opens a useEffect hook that listens for keyboard input from the player. This effect re-subscribes whenever 'move', 'game', 'pos', or 'dispatch' change so the handler always uses the latest state values.
+Line 94: Declares the 'handleKey' arrow function that receives the browser KeyboardEvent object ('e') as its argument. This function decides what to do based on which key was pressed.
+Line 95: Checks whether the pressed key is one of the five game controls by looking for it in the array ['ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp', ' ']. This cleanly separates game keys from all other keyboard input.
+Line 96: Calls 'e.preventDefault()' to stop the browser from doing its normal action for that key. Without this, pressing ArrowDown or ArrowUp would scroll the page at the same time as moving the piece, which feels broken.
+Line 97: Closes the if-block that guards the preventDefault call, so non-game keys like letters or function keys still work normally in the browser.
+Line 98: Checks if the pressed key is 'ArrowLeft' and calls 'move()' with {x: -1, y: 0}, which shifts the piece one column to the left.
+Line 99: Checks if the pressed key is 'ArrowRight' and calls 'move()' with {x: 1, y: 0}, which shifts the piece one column to the right.
+Line 100: Checks if the pressed key is 'ArrowDown' and calls 'move()' with {x: 0, y: 1}, which pushes the piece down one row faster than gravity would.
+Line 101: Opens the if-block for the 'ArrowUp' key, which rotates the piece instead of moving it upward, following standard Tetris controls.
+Line 102: Calls 'rotatePiece()' from the physics engine, passing the current piece. This turns the piece 90 degrees clockwise by swapping rows and columns in the shape matrix and then reversing each row.
+Line 103: Checks whether the rotated shape fits on the board at the current position using 'checkCollision()'. If it fits without overlapping walls or blocks, the rotated shape replaces the current piece in the Redux pieces array and lockDelay is reset to false.
+Line 104: Closes the ArrowUp rotation block. If the rotation would cause a collision, the key press is simply ignored and the piece stays in its current orientation.
+Line 105: Opens the if-block for the Space key (' '), which triggers the hard drop that instantly sends the piece to the bottom.
+Line 106: Creates a variable 'y' set to the piece's current vertical position. This variable will be moved downward row by row to find where the piece would land.
+Line 107: Runs a while loop that keeps incrementing 'y' and checking for collisions one row below. The loop stops as soon as the piece would hit the floor or an existing block, leaving 'y' at the lowest safe row.
+Line 108: Calls 'move()' with the total vertical distance as the y-offset and sets the isHardDrop flag to true, which skips the lock delay grace period and locks the piece into the board immediately.
+Line 109: Closes the Space key hard drop block.
+Line 110: Closes the 'handleKey' function body, finishing the keyboard dispatcher that routes all five game controls to their actions.
+Line 111: Attaches 'handleKey' as a 'keydown' event listener on the browser window, so keyboard input is captured no matter which element on the page currently has focus.
+Line 112: Returns a cleanup function that removes the 'keydown' listener when the component unmounts or when the effect's dependencies change, preventing duplicate handlers from building up.
+Line 113: Closes the useEffect hook and lists [move, game, pos, dispatch] as its dependency array. The listener is removed and re-added whenever any of these change, so the handler always works with current state.
+Line 118: Opens a useEffect hook whose only job is to keep the 'dropRef' mutable reference pointing to the latest version of the move function.
+Line 119: Assigns a new arrow function that calls move({x: 0, y: 1}) to dropRef.current. Because 'move' gets recreated by React on almost every render, storing it in a ref lets the gravity timer always call the latest version without being restarted.
+Line 120: Closes the useEffect body and lists [move] as its only dependency, so the ref gets updated every time React creates a new version of the move function.
+Line 122: Opens the Gravity Engine useEffect hook, which automatically drops the piece one row per second during active gameplay.
+Line 123: Checks two conditions before creating the timer: the game status must be 'IN_GAME' and the player must not be dead. This prevents gravity from running in the lobby, after the player dies, or after the match ends.
+Line 124: Calls setInterval() with a function that invokes dropRef.current() every 1000 milliseconds. Because it calls the ref instead of the move function directly, this interval is created once when the game starts and never needs to be restarted. The ref always points to the latest drop logic.
+Line 125: Returns a cleanup function that calls clearInterval() to stop the gravity timer. This runs when the component unmounts, when the status leaves 'IN_GAME', or when isGameOver becomes true.
+Line 126: Closes the if-block that guards the gravity interval, so no timer is created when the game is not running.
+Line 127: Closes the useEffect hook and lists [game.status, game.isGameOver] as its dependency array. Leaving 'move' out of this array on purpose is what keeps the gravity stable: the timer only starts or stops when the game phase changes, not when the player presses a key.
+Line 129: Builds the 'currentBoard' display grid by merging the falling piece onto the static board if a piece exists and the player is alive. If the player is dead or there is no active piece, the raw board is used as-is, showing only locked blocks.
+Line 130: Looks through the Redux players list to find the entry matching this browser's socket ID, then reads its 'isLeader' flag. This controls whether the Start/Restart button appears, since only the room leader can launch games.
+Line 132: Opens the return statement that builds the full visual layout of the GameRoom screen.
+Line 133: Renders the outermost 'game-container' div, which uses flexbox to position the player's board next to the opponents section.
+Line 134: Checks if the match status is 'FINISHED' and the current player's name matches the winner. Only the actual winner gets the confetti celebration.
+Line 135: Renders the Confetti component, passing the window width and height so the particles fill the screen. It uses a one-shot burst of 500 particles layered above everything else with z-index 100.
+Line 136: Closes the confetti conditional block, so the particle effect is completely absent for non-winners and during active play.
+Line 137: Opens the 'main-board-container' div that wraps the player's own board, score, and buttons in a vertical column.
+Line 138: Renders the room title as an h2 showing the room name from Redux, with the player's alias in a styled span next to it.
+Line 139: Opens the 'board-relative-wrapper' div, which uses relative positioning so overlay divs can be stacked directly on top of the board.
+Line 140: Renders the Board component with the computed 'currentBoard' grid, showing either the live game (with the falling piece) or the frozen final state.
+Line 141: Checks if the player is dead or the match has ended with a winner, and if so, opens a block to render an overlay on top of the board.
+Line 142: Renders the 'board-overlay' div, a semi-transparent dark panel that covers the entire board and displays status messages.
+Line 143: Shows the text 'GAME OVER' if the player is dead and is NOT a spectator, preventing observers from seeing a misleading death message.
+Line 144: Shows the text 'SPECTATING' in gold if the player is dead and IS a spectator, clearly indicating they are watching rather than having lost.
+Line 145: Checks if the match is 'FINISHED' and the current player is the winner.
+Line 146: Renders the 'YOU WIN' victory message in a large, styled font centered on the board overlay.
+Line 147: Closes the winner text conditional block.
+Line 148: Checks if the match is 'FINISHED', a winner exists, and the winner is NOT the current player. This targets the losing players.
+Line 149: Renders text showing the winner's name followed by 'WINS', telling defeated players who beat them.
+Line 150: Closes the loser text conditional block.
+Line 151: Closes the 'board-overlay' div that contained all the status messages.
+Line 152: Closes the conditional block that controlled whether any overlay is shown at all.
+Line 153: Closes the 'board-relative-wrapper' div.
+Line 154: Renders the score display showing 'Score:' followed by the current numeric score from Redux state.
+Line 156: Opens the button group div styled with inline flexbox and a 30px top margin, creating a horizontal row of action buttons.
+Line 157: Checks the 'isLeader' flag. Only the room leader sees the game launch button.
+Line 158: Renders the Start/Restart button with an onClick that emits 'startGame' to the server, which triggers the server to generate pieces and reset all players.
+Line 159: Uses a ternary to set the button text: 'Restart Game' if a match is running, or 'Start Game' if in the lobby.
+Line 160: Closes the Start/Restart button element.
+Line 161: Closes the leader-only conditional block.
+Line 162: Renders the Exit Room button, which emits 'leaveRoom' to the server and then navigates the browser back to the lobby at '/'.
+Line 163: Closes the button group div.
+Line 164: Closes the 'main-board-container' div, finishing the left column of the game interface.
+Line 166: Checks if there is more than one player in the room. If the player is alone, the entire opponents section is hidden.
+Line 167: Opens the 'opponents-section' div that holds the header and grid of rival player displays.
+Line 168: Renders an h3 heading with the text 'Other Players' as a label above the opponent cards.
+Line 169: Opens the 'opponents-grid' div that arranges rival cards in a responsive layout.
+Line 170: Filters the Redux players array to remove the current user's own entry, then maps over each remaining rival to build their display card.
+Line 171: Renders the outer div for one opponent card, using the rival's socket ID as the React key for efficient updates.
+Line 172: Shows the rival player's name at the top of their card.
+Line 173: Shows the rival player's current score, which updates in real-time via the 'opponentUpdate' socket listener.
+Line 174: Opens a wrapper div with relative positioning around the rival's miniature board, so overlays can be placed on top of it.
+Line 175: Opens the 'opponent-board-scaler' div, which shrinks the standard board down to a miniature preview size using a CSS scale transform.
+Line 176: Renders the Board component for this rival, passing their board grid from Redux. This creates a live mini-mirror of their game.
+Line 177: Closes the scaler div.
+Line 178: Checks if this rival is flagged as a spectator (someone who joined after the match started).
+Line 179: Renders an overlay div with a dark background over the rival's mini-board to display a status label.
+Line 180: Renders the text 'OBSERVER' in gold to show that this rival is watching, not playing.
+Line 181: Closes the spectator overlay div that covered the rival's mini-board.
+Line 182: Closes the spectator conditional block, so the overlay only appears for players flagged as spectators.
+Line 183: Closes the opponent-board-wrapper div that provided relative positioning for the rival's mini-board.
+Line 184: Closes the outer opponent-card div for this rival, finishing one card in the loop.
+Line 185: Closes the .map() callback and its JSX expression, ending the loop that builds a card for each rival.
+Line 186: Closes the 'opponents-grid' div that arranged all rival cards in a layout.
+Line 187: Closes the 'opponents-section' div that held the heading and grid of rival displays.
+Line 188: Closes the conditional block that hid the opponents section when the player was alone in the room.
+Line 189: Closes the outermost 'game-container' div that wrapped the entire GameRoom interface.
+Line 190: Closes the return statement with its closing parenthesis and semicolon, ending the JSX tree.
+Line 191: Closes the GameRoom function body, ending the component definition.
+Line 193: Exports the GameRoom component as the default export, making it available for import by the React Router configuration in App.jsx.
+
+=========================================================
+FILE NINE: client/src/components/Home.jsx
+The Lobby & Room selection UI
+=========================================================
+
+Line 1: Imports the useState and useEffect hooks from the React library. useState creates local state variables for form inputs and room lists, while useEffect handles side effects like subscribing to socket events when the component first loads.
+Line 2: Imports the useNavigate hook from react-router-dom, which provides a function to programmatically change the browser's URL without triggering a full page reload, enabling smooth navigation from the lobby to a game room.
+Line 3: Imports the singleton socket instance from the socket.js module, giving this component access to the shared WebSocket connection for communicating with the server.
+Line 5: Declares the Home functional component, which renders the lobby screen where players can type in a room name and alias, see active rooms on the server, and navigate to join a game.
+Line 6: Creates two local React state variables: 'r' for storing the room name the user types into the form, and 'n' for storing the player alias they type. Both start as empty strings and update as the user types.
+Line 7: Creates a local state variable called 'rooms' initialized as an empty array, which will hold the list of active room name strings received from the server to display as clickable options in the lobby.
+Line 8: Calls useNavigate() and stores the returned navigation function in a variable, which will be used later to redirect the user to the game room URL when they submit the join form.
+Line 10: Opens a useEffect hook that runs once when the Home component first mounts, setting up the socket listeners needed to keep the lobby's room list synchronized with the server.
+Line 11: Defines a local callback function called 'handleRooms' that takes an array of room name strings and passes it to the setRooms state setter, updating the component's local memory with the latest list of active rooms from the server.
+Line 12: Registers a listener for the 'activeRooms' socket event, connecting the handleRooms callback so that every time the server broadcasts an updated room list, this component automatically re-renders with the new data.
+Line 13: Immediately emits the 'getRooms' event to the server, requesting a fresh copy of the current room list right now rather than waiting for the server to broadcast one naturally. This ensures the lobby displays rooms even if no broadcast occurs during the initial load.
+Line 14: Returns a cleanup function that removes the 'activeRooms' listener from the socket when the Home component unmounts (for example, when the user navigates to a game room). This prevents memory leaks and duplicate event handlers from accumulating.
+Line 15: Passes an empty dependency array to the useEffect, which tells React to run this setup and cleanup logic exactly once (on mount and unmount) rather than on every re-render.
+Line 17: Defines the 'join' handler function that is called when the user submits the lobby form. It receives the form submission event, calls preventDefault() to stop the browser from performing a full page reload, and then uses the navigate function to redirect the browser to the URL path '/{room}/{name}' using the values the user entered.
+Line 18: Opens the return statement that produces the JSX visual tree for the lobby screen.
+Line 19: Renders the outermost container div with the className 'home', which applies the lobby-specific CSS styling defined in index.css (centered layout, dark background, uppercase text).
+Line 20: Renders the application title as an h1 heading element displaying 'RED TETRIS' in large text, styled by the CSS rules to create the game's visual branding and identity on the lobby screen.
+Line 21: Renders a form element with its onSubmit event connected to the 'join' handler function, so that pressing Enter or clicking the submit button triggers the navigation to the game room.
+Line 22: Renders a text input field for the room name, with its value controlled by the 'r' state variable and its onChange event updating that state whenever the user types. The 'required' attribute prevents form submission if the field is empty, and the placeholder text says 'Room'.
+Line 23: Renders a text input field for the player name, with its value controlled by the 'n' state variable and its onChange event updating that state whenever the user types. The 'required' attribute prevents form submission if the field is empty, and the placeholder text says 'Name'.
+Line 24: Renders the submit button that the user clicks to join the room, displaying the text 'JOIN' and triggering the form's onSubmit handler when clicked.
+Line 25: Closes the form element, ending the input group for room and name entry.
+Line 27: Checks whether the 'rooms' array contains at least one entry using a conditional rendering expression. If the server has reported active rooms, the following JSX block is rendered to display them. If the array is empty, nothing is shown.
+Line 28: Renders a wrapper div with the className 'rooms' that contains the active rooms listing section, styled by CSS with background contrast and padding to visually separate it from the form above.
+Line 29: Renders an h3 heading element displaying the text 'Open Rooms' with inline styling for margin, serving as the section title that labels the room list below.
+Line 30: Renders an unordered list (ul) element that will contain one list item for each active room name.
+Line 31: Calls the map() method on the rooms array to iterate through each room name string, generating a list item element for each one. The room name string is also used as the React key prop since room names are unique.
+Line 32: Renders a list item (li) element for each room, with an onClick handler that automatically fills the room input field by calling setR() with the clicked room name. This provides a shortcut so users can click a room name instead of typing it manually.
+Line 33: Displays the room name string as the visible text content of the list item, so users can read which rooms are currently available on the server.
+Line 34: Closes the list item element for this room entry.
+Line 35: Closes the map() callback, ending the iteration through the rooms array.
+Line 36: Closes the unordered list element that contained all the room list items.
+Line 37: Closes the wrapper div for the rooms listing section.
+Line 38: Closes the conditional rendering expression that only displayed the rooms section when active rooms existed.
+Line 39: Closes the outermost 'home' container div, ending all the lobby screen content.
+Line 40: Closes the return statement of the Home component, completing the JSX tree definition.
+Line 41: Closes the Home function body, ending the component definition, and exports it as the default module export for use in App.jsx.
+
+=========================================================
+FILE TEN: client/src/App.jsx
+The Dynamic Router Core
+=========================================================
+
+Line 1-4: Imports React along with the Routes and Route components from react-router-dom, and imports the two screen components (Home for the lobby and GameRoom for the match). These imports give the file everything it needs to set up URL-based navigation between the two screens.
+Line 6: Declares the App functional component, which acts as the central routing hub of the entire application. Its only job is to decide which screen component to render based on the current URL in the browser's address bar.
+Line 7: Opens the return statement that produces the JSX routing tree.
+Line 8: Renders the Routes component from react-router-dom, which acts as a container that evaluates the current browser URL against its child Route definitions and renders whichever one matches.
+Line 9: Defines a Route for the path '/', which is the root URL of the application. When the browser is at this path, the Home component (the lobby screen) is rendered, allowing users to enter a room name and alias.
+Line 10: Defines a Route for the path '/:room/:name', which uses dynamic URL segments denoted by the colons. When a user navigates to a URL like '/myroom/alice', React Router extracts 'myroom' as the room parameter and 'alice' as the name parameter, and renders the GameRoom component which can read these values using useParams().
+Line 11: Closes the Routes component, ending the route definition block.
+Line 12: Closes the return statement of the App component.
+Line 13: Closes the App function body, ending the component definition.
+Line 15: Exports the App component as the default module export, making it available for import by main.jsx where it is mounted inside the Redux Provider and BrowserRouter wrappers.
+
+=========================================================
+FILE ELEVEN: client/src/socket.js
+The Singleton Networking Bridge
+=========================================================
+
+Line 1: Imports the 'io' function from the 'socket.io-client' npm package, which creates a WebSocket connection to a Socket.IO server when called with a URL.
+Line 3: Calls io() with the server URL 'http://localhost:4000' to create a socket connection instance, and immediately exports it as the default module export. This makes the socket a singleton, meaning every file in the application that imports from this module receives the exact same connection object rather than creating separate connections, ensuring all components communicate through one shared network tunnel.
+Line 4: The singleton pattern is critical here because if each component created its own socket, the server would see multiple separate connections from the same browser tab, leading to duplicated events, incorrect player counts, and broken room logic.
+
+=========================================================
+FILE TWELVE: client/src/main.jsx
+The Application Bootstrapper
+=========================================================
+
+Line 1-8: Imports the core dependencies needed to bootstrap the application: React and ReactDOM for rendering, configureStore from Redux Toolkit for creating the global state container, Provider from react-redux for making the store accessible to all components, BrowserRouter from react-router-dom for enabling URL-based navigation, the gameReducer from store.js for handling all state transitions, the App component that serves as the routing hub, and the index.css stylesheet that defines all visual styling.
+Line 10: Calls configureStore() from Redux Toolkit to create the application's global Redux store, which is the single centralized container that holds all of the application's state (board, pieces, score, players, status, etc.).
+Line 11: Passes a configuration object that maps the 'game' key to the imported gameReducer function, telling the store to use this reducer for managing all state transitions dispatched by components. The 'game' key corresponds to the slice name defined in store.js.
+Line 12: Closes the configureStore() configuration object, completing the store creation.
+Line 14: Calls ReactDOM.createRoot() targeting the HTML element with the id 'root' (defined in index.html), then calls .render() to start the React rendering engine and mount the application into that DOM element. This is the entry point where the entire React application begins executing.
+Line 15: Wraps the application in the Redux Provider component, passing the store as a prop. This makes the Redux state available to every nested component through the useSelector and useDispatch hooks, without needing to pass data through props manually.
+Line 16: Wraps the application in the BrowserRouter component from react-router-dom, which provides the URL navigation context that enables the Routes and Route components in App.jsx to detect the current URL and render the appropriate screen.
+Line 17: Renders the App component as the root of the application tree, which will evaluate the current URL and render either the Home (lobby) or GameRoom (match) screen.
+Line 18: Closes the BrowserRouter wrapper element, ending the routing context.
+Line 19: Closes the Redux Provider wrapper element, ending the state management context.
+Line 20: Closes the ReactDOM.createRoot().render() call, completing the application bootstrap sequence.
+
+=========================================================
+FILE THIRTEEN: server/models/Piece.test.js
+Mechanistic Unit Test Breakdown
+=========================================================
+
+Line 1: Imports the describe, it, and expect functions from the Vitest testing framework. 'describe' groups related tests together, 'it' defines an individual test case, and 'expect' creates assertions that verify whether code behaves correctly.
+Line 2: Imports the Piece class from the models directory so this test file can create Piece instances and verify their properties.
+Line 4: Opens a describe block titled 'Piece', which groups all the test cases related to the Piece class under one named suite for organized test output.
+Line 5: Defines a test case that checks whether a newly created Piece has a valid shape and a valid color assigned to it.
+Line 6: Creates a new Piece instance by calling the constructor, which triggers the random type selection and shape assignment logic inside the class.
+Line 7: Uses expect() to check that the piece's shape array has a length greater than 0, proving that the constructor successfully generated a non-empty matrix rather than leaving the shape undefined or empty.
+Line 8: Uses expect() to check that the first row of the shape array also has a length greater than 0, proving that the shape is a proper 2D matrix with at least one column, not just a flat array.
+Line 9: Uses expect() with typeof to verify that the piece's color property is specifically a string data type, proving that the getColor() method returned a valid color name rather than undefined or a number.
+Line 10: Uses expect() to verify that the color string has a length greater than 0, proving that the index-based color lookup successfully matched the randomly chosen type to a non-empty color name like 'cyan' or 'red'.
+Line 11: Closes the test case function body, ending the shape and color validation test.
+Line 12: Closes the describe block, ending the Piece test suite.
+
+=========================================================
+FILE FOURTEEN: server/models/Player.test.js
+Mechanistic Unit Test Breakdown
+=========================================================
+
+Line 1: Imports the describe, it, and expect functions from Vitest for structuring and asserting test results.
+Line 2: Imports the Player class from the models directory so this test file can create Player instances and verify their default properties and reset behavior.
+Line 4: Opens a describe block titled 'Player', grouping all Player-related test cases together.
+Line 5: Defines a test case that verifies a newly created Player has all the correct default property values and a properly sized board grid.
+Line 6: Creates a new Player instance with the socket ID 'socket1' and the name 'Alice', triggering the constructor to initialize all properties.
+Line 7: Uses expect() to verify that the player's id property equals 'socket1', proving the constructor correctly saved the socket ID passed as the first argument.
+Line 8: Uses expect() to verify that the player's name property equals 'Alice', proving the constructor correctly saved the alias passed as the second argument.
+Line 9: Uses expect() to verify that isLeader is false, proving that new players do not automatically receive leader permissions, which would be a security issue if unchecked.
+Line 10: Uses expect() to verify that isGameOver is false, proving the player starts in an alive state ready for gameplay.
+Line 11: Uses expect() to verify that the score starts at 0, proving no carryover from previous instances.
+Line 12-13: Uses expect() to verify that the board has exactly 20 rows and the first row has exactly 10 columns, proving that Array.from() correctly generated the standard Tetris grid dimensions.
+Line 14: Closes the test case function body, ending the default constructor state verification.
+Line 16: Defines a test case that verifies the reset() method correctly clears all gameplay data back to default values after manual mutations.
+Line 17: Creates a new Player instance named 'Bob' with a fresh set of default properties.
+Line 18: Manually sets the player's score to 500, simulating a mid-game state where points have been accumulated.
+Line 19: Manually sets isGameOver to true, simulating a state where the player's stack has reached the ceiling.
+Line 20: Manually places the string 'red' into board cell [0][0], simulating a placed piece block on the grid.
+Line 22: Calls the player's reset() method, which should wipe all gameplay data and restore every property to its initial clean state.
+Line 23: Uses expect() to verify that the score is back to 0 after reset, proving the method successfully cleared the accumulated points.
+Line 24: Uses expect() to verify that isGameOver is back to false after reset, proving the player is marked as alive again for the next round.
+Line 25: Uses expect() to verify that board cell [0][0] is now 0 (empty) instead of 'red', proving the reset method replaced the entire board with a fresh zero-filled matrix.
+Line 26: Closes the test case function body, ending the reset method verification.
+Line 27: Closes the describe block, ending the Player test suite.
+
+=========================================================
+FILE FIFTEEN: server/models/Game.test.js
+Mechanistic Unit Test Breakdown
+=========================================================
+
+Line 1: Imports the describe, it, and expect functions from Vitest for test structure and assertions.
+Line 2: Imports the Game class for testing room creation, player management, and match start logic.
+Line 3: Imports the Player class as a dependency, since Game methods require Player instances to be passed in.
+Line 5: Opens a describe block titled 'Game', grouping all Game-related test cases together.
+Line 6: Defines a test case that verifies a newly created Game room has all the correct default property values.
+Line 7-11: Creates a new Game instance with the room name 'room1', then uses expect() with toEqual() to verify that the players array is empty, the pieces array is empty, and the status is set to the string 'WAITING'. This deep comparison proves the constructor correctly initialized all three properties.
+Line 12: Closes the test case function body, ending the clean initialization verification.
+Line 14: Defines a test case that verifies the leadership assignment rules when players join a room.
+Line 15-18: Creates a Game instance and two separate Player instances with distinct socket IDs ('id1' and 'id2') and names ('p1' and 'p2') to simulate two users joining the same room.
+Line 19: Calls addPlayer() with the first player to register them in the room, which should also promote them to leader since the room was empty.
+Line 20: Uses expect() to verify the players array now has a length of 1, proving the player was successfully added to the registry.
+Line 21: Uses expect() to verify that the first player's isLeader flag is true, proving the automatic leadership assignment works correctly for the first person to join an empty room.
+Line 23: Calls addPlayer() with the second player to register them as well.
+Line 24: Uses expect() to verify the players array now has a length of 2, proving both players are registered.
+Line 25: Uses expect() to verify that the second player's isLeader flag is false, proving that subsequent joiners do not accidentally receive leader permissions.
+Line 26: Closes the test case function body, ending the leadership assignment verification.
+Line 28: Defines a test case that verifies the automatic leadership succession when the current leader leaves the room.
+Line 29-33: Creates a Game with two players added in order, where player 1 (id1) automatically became the leader upon joining.
+Line 35: Calls removePlayer() with 'id1' (the current leader's socket ID), simulating the leader disconnecting or leaving the room.
+Line 36: Uses expect() to verify the players array length dropped to 1, proving the leader was successfully removed from the registry.
+Line 37: Uses expect() to verify that the remaining player (now at index 0) has isLeader set to true, proving the automatic succession logic correctly promoted the next available player to maintain room control.
+Line 38: Closes the test case function body, ending the succession verification.
+Line 40: Defines a test case that verifies the room activation logic when the start() method is called.
+Line 41-43: Creates a Game with one player added, simulating a solo room ready to begin.
+Line 45: Calls the game's start() method, which should transition the room status, generate pieces, and reset all players.
+Line 46: Uses expect() to verify the status changed to the string 'IN_GAME', proving the start method correctly updated the match phase.
+Line 47: Uses expect() to verify that the pieces array now contains exactly 5,000 entries, proving the generatePieces() method created the full synchronized sequence for fair gameplay.
+Line 48: Closes the test case function body, ending the room activation verification.
+Line 49: Closes the describe block, ending the Game test suite.
+
+=========================================================
+FILE SIXTEEN: client/src/store.test.js
+Mechanistic Redux Test Breakdown
+=========================================================
+
+Line 1: Imports the describe, it, expect, and beforeEach functions from Vitest. The beforeEach hook runs a setup function before every individual test case to ensure each test starts with a clean state.
+Line 2: Imports all the action creator functions and the gameReducer from the store module, so this test file can dispatch actions and verify the resulting state changes.
+Line 4: Opens a describe block titled 'gameSlice', grouping all Redux state management test cases together.
+Line 5: Declares a 'state' variable that will hold the current Redux state being tested. It is declared outside the test cases so it can be shared across them.
+Line 6: Opens a beforeEach hook that runs before every single test case in this suite, guaranteeing that each test starts with a completely fresh state rather than inheriting mutations from a previous test.
+Line 7-19: Manually constructs a full initial state object matching the shape defined in store.js, including an empty room string, empty name, a 20x10 zero-filled board, empty pieces and nextPieces arrays, null currentPiece, zero score, false isGameOver, empty players array, 'WAITING' status, and empty winner string. This provides a known baseline for all assertions.
+Line 20: Closes the beforeEach hook function body, completing the per-test state reset.
+Line 22: Defines a test case that verifies the basic single-value setter reducers (setRoom and setName) correctly update their respective fields in state.
+Line 23-26: Dispatches the setRoom action with the payload 'testRoom' by calling gameReducer(state, setRoom('testRoom')), then uses expect().toBe() to verify state.room now equals 'testRoom'. Repeats the same pattern for setName with 'testName', verifying state.name was correctly updated.
+Line 27: Closes the test case function body, ending the atomic setter verification.
+Line 29: Defines a test case that verifies the setScore reducer correctly modifies the numeric score field.
+Line 30-31: Dispatches the setScore action with the payload 500, then uses expect().toBe() to verify state.score now equals 500, proving the reducer correctly overwrote the default zero value.
+Line 32: Closes the test case function body, ending the score tracking verification.
+Line 34: Defines a test case that verifies the setPieces reducer correctly splits the incoming array into the full buffer, active piece, and preview queue.
+Line 35: Dispatches the setPieces action with a mock array of piece objects, simulating the server sending the shared sequence at match start.
+Line 36: Uses expect() to verify that state.pieces contains all the shapes from the payload, proving the full buffer was correctly stored.
+Line 37-38: Uses expect() to verify that state.currentPiece equals the first element of the array (index 0) and state.nextPieces contains the remaining elements (index 1 onward), proving the splitting logic correctly promotes the first piece to active and queues the rest.
+Line 39: Closes the test case function body, ending the piece synchronization verification.
+Line 41: Defines a test case that verifies the addPenalty reducer correctly injects indestructible rows into the board.
+Line 42: Dispatches the addPenalty action with a payload of 2, requesting two penalty lines to be added to the board.
+Line 43-44: Converts the board to a flat string using JSON.stringify() and uses expect() with toContain('indestructible') to verify that at least one cell in the resulting board contains the 'indestructible' marker, proving the penalty injection function was called and modified the board.
+Line 45: Closes the test case function body, ending the penalty injection verification.
+Line 47: Defines a test case that verifies the setBoard, setStatus, setWinner, setGameOver, and setPlayers reducers all correctly update their respective state fields.
+Line 48: Dispatches setBoard with a mock 1x1 matrix containing the value 1, replacing the full board in state.
+Line 49: Uses expect() with toEqual() to perform a deep comparison of the resulting state.board against the expected [[1]] matrix, proving the board was fully replaced with the payload.
+Line 51-58: Dispatches setStatus with 'IN_GAME' and verifies state.status matches. Dispatches setWinner with 'Alice' and verifies state.winner matches. Dispatches setGameOver with true and verifies state.isGameOver matches. Each assertion proves the reducer correctly updated its corresponding flag.
+Line 60: Dispatches setPlayers with a mock array containing a single player object with name and score properties.
+Line 61: Uses expect() with toEqual() to perform a deep comparison of the resulting state.players array, proving that complex nested objects are correctly preserved in the state without mutation or data loss.
+Line 62: Closes the test case function body, ending the multi-reducer verification.
+Line 63: Closes the describe block, ending the Redux store test suite.
+
+=========================================================
+FILE SEVENTEEN: client/src/logic/tetris.test.js
+Mechanistic Physics Test Breakdown
+=========================================================
+
+Line 1: Imports the describe, it, and expect functions from Vitest for structuring tests and making assertions about the physics engine's behavior.
+Line 2: Imports all the physics helper functions from the tetris.js logic module, including createEmptyBoard, checkCollision, rotatePiece, clearLines, mergePiece, and addPenaltyLines. These are the core gameplay functions being tested.
+Line 4: Opens a describe block titled 'Tetris Logic', grouping all physics and board manipulation test cases together.
+Line 5: Defines a test case that verifies the createEmptyBoard function generates a grid with the correct standard Tetris dimensions.
+Line 6: Calls createEmptyBoard() and stores the result, which should be a 20-row by 10-column matrix of zeros.
+Line 7-9: Uses expect() to verify the board has exactly 20 rows, and that the first row has exactly 10 columns. Also verifies every cell in the first row is 0 (empty), proving the function creates a properly sized, fully empty playing field.
+Line 10: Closes the test case function body, ending the board generation verification.
+Line 12: Defines a test case that verifies the checkCollision function correctly detects wall boundaries, floor limits, and existing blocks on the board.
+Line 13-14: Creates an empty board and defines a mock 2x2 piece shape to use for all collision tests in this case.
+Line 15: Calls checkCollision with the piece at position x=5, y=15 (well within the board boundaries) and verifies it returns false, proving that valid positions are correctly identified as collision-free.
+Line 16-17: Calls checkCollision with the piece at x=9 (right wall) and x=-1 (left wall), verifying both return true. This proves the function correctly detects when a piece extends beyond the horizontal boundaries of the 10-column board.
+Line 18: Calls checkCollision with the piece at y=20 (below the floor) and verifies it returns true, proving the function correctly detects when a piece extends below the bottom boundary of the 20-row board.
+Line 20: Manually places the string 'blue' into board cell [15][5], simulating an existing block that was previously placed on the grid.
+Line 21: Calls checkCollision with the piece at position x=5, y=15 (where the blue block exists) and verifies it returns true, proving the function correctly detects overlap with existing blocks on the board rather than only checking boundaries.
+Line 22: Closes the test case function body, ending the collision detection verification.
+Line 24: Defines a test case that verifies the rotatePiece function correctly performs a 90-degree clockwise rotation on a shape matrix.
+Line 25: Creates a 2x2 test matrix with distinct values [1, 2] in the first row and [3, 4] in the second row, so the rotation result can be unambiguously verified.
+Line 26: Calls rotatePiece() with the test matrix, which should transpose the rows and columns and then reverse each row to achieve a clockwise rotation.
+Line 27: Uses expect() with toEqual() to verify the result is [[3, 1], [4, 2]], which is the mathematically correct 90-degree clockwise rotation of the input matrix. This proves the transpose-and-reverse algorithm works correctly.
+Line 28: Closes the test case function body, ending the rotation integrity verification.
+Line 30: Defines a test case that verifies clearLines correctly removes completed rows while preserving indestructible penalty rows.
+Line 31: Creates a fresh empty board to set up the test scenario.
+Line 32: Fills every cell in row 19 (the bottom row) with the string 'blue', creating a complete horizontal line that should be eligible for clearing.
+Line 33: Fills every cell in row 18 with the string 'indestructible', simulating a penalty row sent by a rival player. Indestructible rows should NOT be cleared even when they are fully filled.
+Line 34: Calls clearLines() on the board, which should scan for completed rows, remove eligible ones, and shift everything down to fill the gaps.
+Line 35: Uses expect() to verify the function returned a cleared count of 1, proving that exactly one line (the blue row 19) was removed while the indestructible row was preserved.
+Line 36: Uses expect() with toContain('indestructible') to verify that the indestructible row still exists somewhere on the board after clearing, proving that penalty rows survive the line-clearing process and only shift position.
+Line 37: Uses expect() to verify that row 18 is now entirely filled with zeros, proving that the rows above the cleared line shifted down correctly, leaving empty space at the top.
+Line 38: Closes the test case function body, ending the line clearing and durability verification.
+Line 40: Defines a test case that verifies the mergePiece function correctly stamps a piece's color values onto the board at the specified position.
+Line 41-43: Creates an empty board, defines a 1x1 piece shape, and calls mergePiece() to place a 'red' block at position x=5, y=15 on the board.
+Line 44: Uses expect() to verify that board cell [15][5] now contains the string 'red', proving the merge operation successfully wrote the piece's color into the correct grid coordinates.
+Line 45: Closes the test case function body, ending the grid stamping verification.
+Line 47: Defines a test case that verifies the addPenaltyLines function correctly injects grey rows at the bottom of the board with random gaps.
+Line 48-49: Creates an empty board and calls addPenaltyLines() with a count of 2, requesting two penalty rows to be added to the bottom.
+Line 50-51: Uses expect() with toContain('indestructible') to verify that both row 18 and row 19 (the bottom two rows) contain at least one cell marked as 'indestructible', proving the penalty rows were injected at the correct positions.
+Line 52: Uses expect() with toContain(0) to verify that at least one cell in a penalty row contains the value 0 (empty), proving that the random gap generation works and leaves a playable opening so the penalty rows can eventually be cleared through strategic piece placement.
+Line 53: Closes the test case function body, ending the penalty injection verification.
+Line 54: Closes the describe block, ending the Tetris physics test suite.
+
+=========================================================
+FILE EIGHTEEN: client/src/index.css
+Technical Design Token Breakdown
+=========================================================
+
+Line 1-2: Imports the 'Inter' font from Google Fonts using an @import rule. Inter is a modern sans-serif typeface designed for screen readability, replacing the browser's default fonts with a clean, professional appearance.
+Line 3-15: Defines the base CSS reset rules for the body and headings. Sets margin and padding to 0, background to pure black (#000000) for maximum contrast with colorful Tetris blocks, applies the Inter font family, sets default text color to white, and gives all headings a light font-weight of 300 with subtle letter-spacing.
+Line 17-24: Styles the '.home-container' lobby screen using flexbox in column direction to stack the title, form, and room list vertically. Centers everything both horizontally and vertically and sets min-height to 100vh so the lobby fills the entire browser window.
+Line 26-54: Styles the title, login form, and text inputs. The title gets a large 3rem size with uppercase text and wide letter-spacing for bold branding. The form uses a column layout with 15px gaps. Inputs have a dark #111 background, subtle #333 border, 15px padding, and a focus state that brightens the border to #888 for clear feedback.
+Line 56-66: Styles the '.room-list' as a vertical flexbox with 10px gaps. Caps the list height at 280px and enables vertical scrolling with overflow-y: auto, so the list stays compact even when many rooms are open. Adds 6px right padding to prevent content from touching the scrollbar.
+Line 68-84: Defines a custom scrollbar for the room list that fits the dark theme. The scrollbar track is a thin 4px-wide strip with a #111 background, and the thumb (the draggable part) is #444 by default, brightening to #666 on hover for visual feedback. Both use 2px border-radius for rounded edges.
+Line 86-101: Styles each '.room-item' card in the lobby list with a #222 background, 1px solid #444 border, rounded corners, and centered text in a fixed 200px width. A 0.2-second transition creates a smooth color change on hover, where the background brightens to #333 and the border to #666.
+Line 103-137: Styles all action buttons used throughout the application. The base '.clean-button' uses a white background with black text, bold 600 weight, uppercase text, and a press-down scale animation on click. The '.start-button' variant adds top margin and fixed width. The '.exit-button' variant uses a dark #333 background that turns red (#ff3333) on hover as a visual warning.
+Line 139-172: Styles the game room layout and board overlays. The '.game-container' uses row-direction flexbox with 60px gaps to place the player's board next to the opponents panel. The '.board-overlay' uses absolute positioning to cover the board with a dark semi-transparent panel (rgba 0,0,0,0.85) and centers status text like 'GAME OVER' or 'YOU WIN' using flexbox.
+Line 174-206: Styles the room title, player name tag, and score display. The title uses 1.5rem font aligned to the left. The player name appears in muted #888 gray. The score label is #aaa with the actual number in bold white, and the score section gets 20px top margin.
+Line 208-261: Styles the opponents section and miniature rival boards. The '.opponents-grid' uses flex-wrap so rival cards flow onto multiple rows. Each '.opponent-card' has a dark #111 background with a subtle border and rounded corners. Player names are truncated with text-overflow ellipsis if they are too long. The '.opponent-board-scaler' applies transform: scale(0.5) to shrink each rival's board to half size, reusing the same Board component at a smaller visual scale.
+
+=========================================================
+END OF PRECISE TECHNICAL LOGIC WALKTHROUGH
+=========================================================
