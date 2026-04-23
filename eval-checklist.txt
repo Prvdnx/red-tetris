@@ -1,0 +1,149 @@
+==========================================================
+==========================================================
+
+
+Full Document Content: Tetris Game Specifications
+This is the complete content from the provided document outlining the requirements and specifications for the Tetris-like game project.
+
+
+Running the game in solo mode
+A player can join a new game and launch it. The access URL to a game is faithful to the doc (hash-based). Example: http://:/#[].
+Yes / No
+
+Launching the game in multiplayer mode
+Multiple players can join a new game. Only the first one can launch it. A player cannot join a game in progress. The game is faithful to the principles of Tetris. The game is over when one player is left.
+Yes / No
+
+Relaunch a game
+At the end of a game, only the top player of the game can relaunch it. If this player has left the game, a new player replaces them and can launch a new game instead. After the end of a game and before relaunching it, new players can join the game.
+Yes / No
+
+Blocks dispatch
+During a game, players receive the same sequence of blocks in the same position and coordinates.
+Yes / No
+
+Moving the blocks
+Blocks rotate, move to the left, to the right, and fall as indicated in the documentation. You can move a block during a timer tick once it's landed, except if you forced the fall.
+Yes / No
+
+Line injection
+When a player destroys lines, opponents receive a n - 1 line malus. They are indestructible and appear at the base of their structure.
+Yes / No
+
+
+---- Graphic interface ----
+
+Game functionalities
+Respect of the HTML / DOM constraints
+A flexbox or a grid layout is used instead of a 
+. No use of canvas or SVG. No DOM handling library usage.
+Spectres visualization
+In multiplayer mode, it is possible to identify the opponents thanks to their names and observe the specter of their structure. Each modification of an opponent's structure shows in their spectre.
+Yes / No
+
+Client implementation
+Socket.io encapsulation
+The use of a socket.io must be completely encapsulated in a middleware.
+Yes / No
+
+Functional programming
+Never call 'this' except to define new 'error' sub-classes. All the logic relative to the load management of the blocks must be written as pure functions.
+Yes / No
+
+Server implementation
+Object oriented programming
+Games and players management server logic must be implemented as object programming.
+Yes / No
+
+Unitary tests
+Sufficient cover
+The npm run coverage command must indicate that tests cover at least 70% of the statements, functions, lines and at least 50% of the branches.
+Yes / No
+
+
+---- Bonus ----
+Bonus will be taken into account only if the mandatory part is PERFECT. PERFECT meaning it is completed, that its behavior cannot be faulted, even because of the slightest mistake, improper use, etc... Practically, it means that if the mandatory part is not validated, none of the bonus will be taken in consideration.
+
+Bonuses
+In this part, you will count the bonuses proposed by the subject or added by the project owner.
+Note: The document also references a subject PDF for further details: subject.pdf
+This content provides the full requirements and checklist items for the Tetris game project, including technical constraints, gameplay mechanics, interface requirements, and testing criteria.
+
+
+
+==========================================================
+
+
+---- Tetris Game Development Checklist ----
+
+Introduction
+This checklist is based on the specifications and requirements outlined in the provided document for developing a Tetris-like multiplayer and solo game. Each item should be verified as 'Yes' or 'No' during testing and review.
+Game Modes
+
+[ ] Solo Mode:
+A player can join and launch a new game.
+The access URL is hash-based and follows the documentation (e.g., http://:/#[]).
+
+[ ] Multiplayer Mode:
+Multiple players can join a new game.
+Only the first player can launch the game.
+Players cannot join a game in progress.
+The game follows Tetris principles.
+The game ends when only one player is left.
+
+[ ] Relaunching a Game:
+Only the top player can relaunch at the end of a game.
+If the top player leaves, a new player can relaunch.
+New players can join after the game ends and before relaunching.
+
+Gameplay Mechanics
+[ ] Blocks Dispatch:
+All players receive the same sequence of blocks in the same positions and coordinates.
+
+[ ] Block Movement:
+Blocks can rotate, move left/right, and fall as per documentation.
+Blocks can be moved during a timer tick after landing, except if the fall was forced.
+
+[ ] Line Injection:
+When a player destroys lines, opponents receive a (n - 1) line malus.
+Malus lines are indestructible and appear at the base of the structure.
+
+User Interface
+[ ] HTML/DOM Constraints:
+Use flexbox or grid layout (no canvas or SVG).
+No DOM handling library usage.
+
+[ ] Spectres Visualization (Multiplayer):
+Opponents can be identified by their names.
+Spectre of each opponent's structure is visible and updates with modifications.
+
+Client Implementation
+[ ] Socket.io Encapsulation:
+Socket.io usage is fully encapsulated in middleware.
+
+[ ] Functional Programming:
+'this' is only used for defining new 'error' subclasses.
+Block load management logic is written as pure functions.
+
+Server Implementation
+[ ] Object-Oriented Programming:
+Games and players management logic is implemented using object-oriented programming.
+
+Testing
+[ ] Unitary Tests Coverage:
+npm run coverage shows at least 70% coverage for statements, functions, lines.
+At least 50% coverage for branches.
+
+Bonus
+[ ] Bonus Features:
+Only considered if the mandatory part is PERFECT (completed and flawless).
+Count bonuses proposed by the subject or added by the project owner.
+
+Example Usage:
+Use this checklist to verify each requirement during development and testing.
+Mark each item as 'Yes' or 'No' based on implementation and test results.
+Ensure all mandatory items are validated before considering bonus features.
+
+
+
+==========================================================
