@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { io } from 'socket.io-client';
 import Confetti from 'react-confetti';
@@ -20,6 +20,7 @@ function GameRoom() {
     const [pos, setPos] = useState({ x: 3, y: 0 });
     const [lockDelay, setLockDelay] = useState(false);
     const { width, height } = useWindowSize();
+    const dropRef = useRef(null);
 
     useEffect(() => {
         if (!room || !name) {
@@ -91,6 +92,9 @@ function GameRoom() {
 
     useEffect(() => {
         const handleKey = (e) => {
+            if (['ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp', ' '].includes(e.key)) {
+                e.preventDefault();
+            }
             if (e.key === 'ArrowLeft') move({ x: -1, y: 0 });
             if (e.key === 'ArrowRight') move({ x: 1, y: 0 });
             if (e.key === 'ArrowDown') move({ x: 0, y: 1 });
@@ -108,12 +112,19 @@ function GameRoom() {
         return () => window.removeEventListener('keydown', handleKey);
     }, [move, game, pos, dispatch]);
 
+    // Keep a ref to the drop function so the gravity interval doesn't
+    // get cleared/reset every time `move` changes (which happens on
+    // every keypress due to pos/game state updates).
+    useEffect(() => {
+        dropRef.current = () => move({ x: 0, y: 1 });
+    }, [move]);
+
     useEffect(() => {
         if (game.status === 'IN_GAME' && !game.isGameOver) {
-            const interval = setInterval(() => move({ x: 0, y: 1 }), 1000);
+            const interval = setInterval(() => dropRef.current(), 1000);
             return () => clearInterval(interval);
         }
-    }, [game.status, game.isGameOver, move]);
+    }, [game.status, game.isGameOver]);
 
     const currentBoard = game.currentPiece && !game.isGameOver ? mergePiece(game.board, game.currentPiece, pos) : game.board;
     const isLeader = game.players.find(p => p.id === socket.id)?.isLeader;
