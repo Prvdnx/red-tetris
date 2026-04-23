@@ -36,7 +36,13 @@ const gameSlice = createSlice({
         },
         setScore: (state, action) => { state.score = action.payload; },
         setGameOver: (state, action) => { state.isGameOver = action.payload; },
-        setPlayers: (state, action) => { state.players = action.payload; },
+        setPlayers: (state, action) => {
+            const incoming = action.payload;
+            state.players = incoming.map(p => {
+                const existing = state.players.find(e => e.id === p.id);
+                return existing ? { ...p, board: existing.board || p.board, score: existing.score || p.score } : p;
+            });
+        },
         setStatus: (state, action) => { state.status = action.payload; },
         setWinner: (state, action) => { state.winner = action.payload; },
         updateOpponent: (state, action) => {

@@ -5,6 +5,7 @@ import Confetti from 'react-confetti';
 import { useWindowSize } from 'react-use';
 import { useParams, useNavigate } from 'react-router-dom';
 import Board from './Board';
+import Spectrum from './Spectrum';
 import {
     setRoom, setName, setBoard, setPieces, setScore,
     setGameOver, setPlayers, setStatus, updateOpponent, addPenalty, resetOpponentBoards, setWinner
@@ -34,6 +35,9 @@ function GameRoom() {
         if (socket.connected) join();
         socket.on('connect', join);
 
+        socket.on('joinError', msg => {
+            navigate('/', { state: { error: msg } });
+        });
         socket.on('gameStatus', d => { 
             dispatch(setPlayers(d.players)); 
             dispatch(setStatus(d.status)); 
@@ -49,12 +53,12 @@ function GameRoom() {
         socket.on('receivePenalty', l => dispatch(addPenalty(l)));
         return () => {
             socket.emit('leaveRoom', room);
-            ['connect', 'gameStatus', 'gameStarted', 'opponentUpdate', 'receivePenalty'].forEach(e => socket.off(e));
+            ['connect', 'joinError', 'gameStatus', 'gameStarted', 'opponentUpdate', 'receivePenalty'].forEach(e => socket.off(e));
         };
     }, [dispatch, room, name]);
 
     const move = useCallback((dir, isHardDrop = false) => {
-        if (!game.currentPiece || game.isGameOver) return;
+        if (!game.currentPiece || game.isGameOver || game.status !== 'IN_GAME') return;
         const newPos = { x: pos.x + dir.x, y: pos.y + dir.y };
         if (!checkCollision(game.board, game.currentPiece, newPos)) {
             setPos(newPos);
@@ -95,6 +99,7 @@ function GameRoom() {
             if (['ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp', ' '].includes(e.key)) {
                 e.preventDefault();
             }
+            if (!game.currentPiece || game.isGameOver || game.status !== 'IN_GAME') return;
             if (e.key === 'ArrowLeft') move({ x: -1, y: 0 });
             if (e.key === 'ArrowRight') move({ x: 1, y: 0 });
             if (e.key === 'ArrowDown') move({ x: 0, y: 1 });
@@ -170,17 +175,7 @@ function GameRoom() {
                         {game.players.filter(p => p.id !== socket.id).map(p => (
                             <div key={p.id} className="opponent-card">
                                 <div className="opponent-name">{p.name}</div>
-                                <div className="opponent-score">Score: {p.score}</div>
-                                <div className="opponent-board-wrapper" style={{ position: 'relative' }}>
-                                    <div className="opponent-board-scaler">
-                                        <Board board={p.board} />
-                                    </div>
-                                    {p.isSpectator && (
-                                        <div className="board-overlay" style={{ fontSize: '0.8rem', backgroundColor: 'rgba(0,0,0,0.7)', padding: '5px' }}>
-                                            <div className="text-lose" style={{ color: 'gold', fontSize: '1rem', letterSpacing: 'normal' }}>OBSERVER</div>
-                                        </div>
-                                    )}
-                                </div>
+                                <Spectrum board={p.board || Array.from({ length: 20 }, () => Array(10).fill(0))} />
                             </div>
                         ))}
                     </div>
