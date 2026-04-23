@@ -60,3 +60,12 @@ export const addPenaltyLinesToBoard = (board, lines) => {
     }
     return newBoard;
 };
+
+export const getSpectrum = (board) => {
+    return Array.from({ length: COLS }, (_, col) => {
+        for (let row = 0; row < ROWS; row++) {
+            if (board[row][col] !== 0) return ROWS - row;
+        }
+        return 0;
+    });
+};

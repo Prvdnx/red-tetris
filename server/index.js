@@ -8,15 +8,22 @@ const io = new Server(4000, {
 
 const games = new Map();
 
-const broadcastRooms = () => {
-    io.emit('activeRooms', Array.from(games.keys()));
-};
+const getRoomList = () => Array.from(games.entries()).map(([name, game]) => ({ name, status: game.status }));
+const broadcastRooms = () => io.emit('activeRooms', getRoomList());
 
 io.on('connection', (socket) => {
     console.log('Connected:', socket.id);
-    socket.emit('activeRooms', Array.from(games.keys()));
+    socket.emit('activeRooms', getRoomList());
 
-    socket.on('getRooms', () => socket.emit('activeRooms', Array.from(games.keys())));
+    socket.on('getRooms', () => socket.emit('activeRooms', getRoomList()));
+
+    socket.on('checkRoom', ({ room, name }, cb) => {
+        const game = games.get(room);
+        if (game && game.status === 'IN_GAME' && !game.players.find(p => p.name === name)) {
+            return cb({ error: 'Game in progress. Wait for the next round.' });
+        }
+        cb({ ok: true });
+    });
 
     socket.on('joinRoom', ({ room, name }) => {
         for (const [r, g] of games.entries()) {
@@ -29,11 +36,10 @@ io.on('connection', (socket) => {
         const game = games.get(room);
         let player = game.players.find(p => p.name === name);
         if (player) { player.id = socket.id; socket.join(room); return io.to(room).emit('gameStatus', game); }
-        player = new Player(socket.id, name);
         if (game.status === 'IN_GAME') {
-            player.isGameOver = true;
-            player.isSpectator = true;
+            return socket.emit('joinError', 'Game in progress. Wait for the next round.');
         }
+        player = new Player(socket.id, name);
         game.addPlayer(player); socket.join(room); io.to(room).emit('gameStatus', game);
         broadcastRooms();
     });
@@ -68,19 +74,22 @@ io.on('connection', (socket) => {
 
     socket.on('gameOver', (room) => {
         const game = games.get(room), p = game?.players.find(p => p.id === socket.id);
-        if (p) {
-            p.isGameOver = true;
-            const alive = game.players.filter(p => !p.isGameOver);
-            if (alive.length <= 1) {
-                game.status = 'FINISHED';
-                const competitors = game.players.filter(p => !p.isSpectator);
-                game.winner = competitors.length > 1 
-                    ? (alive.length === 1 ? alive[0].name : competitors.sort((a,b) => b.score - a.score)[0].name)
-                    : null;
-                broadcastRooms();
+        if (!p || game.status === 'FINISHED') return;
+        p.isGameOver = true;
+        const alive = game.players.filter(p => !p.isGameOver && !p.isSpectator);
+        if (alive.length <= 1) {
+            game.status = 'FINISHED';
+            const competitors = game.players.filter(p => !p.isSpectator);
+            if (alive.length === 1) {
+                game.winner = alive[0].name;
+            } else if (competitors.length > 1) {
+                game.winner = competitors.sort((a,b) => b.score - a.score)[0].name;
+            } else {
+                game.winner = competitors.length === 1 ? competitors[0].name : null;
             }
-            io.to(room).emit('gameStatus', game);
+            broadcastRooms();
         }
+        io.to(room).emit('gameStatus', game);
     });
 
     socket.on('disconnect', () => {
@@ -90,8 +99,12 @@ io.on('connection', (socket) => {
                 if (game.players.length === 0) {
                     games.delete(room);
                 } else {
-                    if (game.status === 'IN_GAME' && game.players.every(p => p.isGameOver)) {
-                        game.status = 'FINISHED';
+                    if (game.status === 'IN_GAME') {
+                        const alive = game.players.filter(p => !p.isGameOver && !p.isSpectator);
+                        if (alive.length <= 1) {
+                            game.status = 'FINISHED';
+                            game.winner = alive.length === 1 ? alive[0].name : null;
+                        }
                     }
                     io.to(room).emit('gameStatus', game);
                 }
