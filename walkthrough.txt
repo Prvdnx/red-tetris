@@ -813,7 +813,8 @@ The Network Singleton
 =========================================================
 
 Line 1: Imports the 'io' function from the Socket.IO client library, which is the specialized tool used to open a real-time, event-driven data pipe between the browser and the backend.
-Line 3: Initializes and exports a singleton instance of the 'socket' connection. By explicitly targeting 'http://localhost:4000', the client connects directly to the standalone game server. This ensures that every file in the project uses the same synchronized network handle for all game events and lobby updates.
+Line 3: Initializes and exports a singleton instance of the 'socket' connection. It uses a ternary check to detect if the code is running in a browser environment ('typeof window !== "undefined"'). If it is, it connects to the same origin (port 4000) that served the files; if not (during SSR or testing), it falls back to the hardcoded localhost:4000 address. This ensures perfectly synchronized network communication in both local and production environments.
+
 
 =========================================================
 FILE THIRTEEN: client/src/main.jsx
