@@ -238,114 +238,150 @@ Line 36: Closes the entire Game class definition with its final curly brace, mak
 
 =========================================================
 FILE FOUR: server/index.js
-The WebSocket Dispatcher & Match Referee
+The Unified HTTP/WebSocket Gateway & Match Arbiter
 =========================================================
 
-Line 1: Imports the 'Server' class from the 'socket.io' library, which serves as the fundamental engine for real-time, bidirectional communication between the central server and every connected player.
-Line 2: Imports the custom 'Game' class, the primary logic container responsible for managing room lifecycles, piece sequences, and the competitive rules of a Tetris match.
-Line 3: Imports the 'Player' class, which acts as the digital blueprint for every participant, storing their unique connection identity, board state, and current score.
-Line 5: Initializes a new Socket.IO server instance on port 4000, creating a dedicated gateway that listens specifically for game-related network traffic.
-Line 6: Configures the 'cors' (Cross-Origin Resource Sharing) policy to allow connections from any origin, a vital setting for ensuring that the separate frontend development server can communicate seamlessly with the backend.
-Line 7: Closes the server configuration object, finalizing the initialization of the network dispatcher.
-Line 9: Creates a global 'games' Map, which serves as the server's long-term memory, housing every active game room currently being managed in the application.
-Line 11: Defines the 'getRoomList' helper, a transformation function that converts the complex internal games data into a lightweight, simplified list of room names and statuses tailored for the lobby interface.
-Line 12: Defines the 'broadcastRooms' function, a high-level utility that emits the current vacancy list to every single connected client, ensuring that the lobby stays perfectly synchronized across the entire network.
-Line 14: Opens the primary 'connection' event listener, the master gatekeeper that triggers every time a fresh player launches the game and establishes a persistent data pipe.
-Line 15: Logs the connection event and the player's unique socket ID to the server console, providing a critical trail for debugging and monitoring the server's active population.
-Line 16: Immediately delivers the current list of active rooms to the newcomer, ensuring they are greeted with an up-to-date lobby without having to wait for a global update.
-Line 18: Registers a dedicated 'getRooms' listener, allowing a client to manually request a fresh snapshot of the lobby whenever they need to refresh their view of available games.
-Line 20: Registers the 'checkRoom' validator, a crucial pre-join protocol that inspects a room's state before allowing a player's browser to perform the navigation transition.
-Line 21: Retrieves the target game instance from the server's memory Map to analyze its current occupancy and match status.
-Line 22: Implements a strict security rule that blocks new players from joining a match that is already in the 'IN_GAME' phase, unless they are a returning player reclaiming their seat.
-Line 23: Returns a descriptive error message to the client if the room is currently locked, preventing spectators from disrupting active competitive play.
-Line 24: Closes the logical branch that defends active matches from late-joiners.
-Line 25: Invokes the provided callback with a success flag if the room is vacant or open, signaling to the frontend that it is safe to proceed with the join process.
-Line 26: Closes the definition of the checkRoom validation listener.
-Line 28: Registers the 'joinRoom' event handler, the heavy-duty logic block responsible for formally registering a player into a specific room's model and network group.
-Line 29: Initiates a defensive cleanup loop that scans through every active game room to ensure the player isn't accidentally logged into multiple sessions at once.
-Line 30: Compares the player's current socket ID against the registry of every existing game to identify if they are migrating from another room.
-Line 31: Formally removes the player from their previous game instance and commands their socket to exit the old room's specialized network group.
-Line 32: Performs the final cleanup for the abandoned room: it either deletes the room if it has become empty or broadcasts the new roster to the remaining players.
-Line 33: Closes the conditional logic that manages the departure from a previous room.
-Line 34: Closes the cleanup loop that ensures player session integrity across the entire server.
-Line 35: Checks if the requested room name is new and, if so, instantiates a brand new 'Game' object to serve as the foundation for that specific battleground.
-Line 36: Retrieves the definitive game instance for the target room, ensuring that all subsequent operations are performed on the correct state container.
-Line 37: Searches the room's roster for a player with the same name, a vital mechanism that allows users to gracefully recover their session if their browser refreshes.
-Line 38: If a reconnecting player is detected, the server updates their socket ID, rejoins the network group, and immediately broadcasts the current state to bring them back up to speed.
-Line 39: Implements a final safety check to ensure that a match didn't start in the split second between the checkRoom validation and this join request.
-Line 40: Emits a specialized 'joinError' to the individual client if they arrived too late to participate in an active round.
-Line 41: Closes the mid-join spectating prevention check.
-Line 42: Instantiates a fresh 'Player' object for the newcomer, capturing their chosen name and unique socket identity as their permanent identifier in the room.
-Line 43: Adds the new player to the game's internal roster, joins the socket to the room group, and broadcasts the updated status to every participant in the room.
-Line 44: Triggers a global lobby update to notify every other player on the server that a new seat has been taken in this specific room.
-Line 45: Closes the extensive joinRoom event listener logic.
-Line 47: Registers the 'leaveRoom' listener, providing a formal exit path for players who wish to return to the lobby without closing their browser tab.
-Line 48: Fetches the target game instance from memory to process the player's departure.
-Line 49: Wraps the removal logic in an existence check to prevent server crashes if the room was deleted simultaneously.
-Line 50: Invokes the model-level player removal and instructs the Socket.IO engine to sever the link between this user and the room's communication channel.
-Line 51: Deletes the room from memory if it is now empty, or pushes a fresh status update to those remaining so they see the roster change.
-Line 52: Broadcasts the updated room list to the global lobby, keeping the vacancy counts accurate for all potential joiners.
-Line 53: Closes the existence check for the room being departed.
-Line 54: Closes the leaveRoom event listener definition.
-Line 56: Registers the 'startGame' handler, an administrative event that can only be successfully executed by the player who holds the 'leader' status in the room.
-Line 57: Retrieves the active game instance that the leader is attempting to launch.
-Line 58: Verifies that the room exists and strictly confirms that the sender's identity matches the room's authorized leader, preventing unauthorized start commands.
-Line 59: Invokes the core game.start() method, which resets all player boards and generates the randomized sequence of Tetriminos for the match.
-Line 60: Emits the synchronized 'gameStarted' event to all participants, delivering the exact same piece sequence to everyone to ensure perfectly fair competition.
-Line 61: Pushes a final 'gameStatus' update to the room to signal the transition into the active play phase and hide the lobby controls.
-Line 62: Broadcasts the updated lobby states globally so other users see that this room is now active and "blocked" for new entries.
-Line 63: Closes the leader-authorization check for the start command.
-Line 64: Closes the definition of the startGame event listener.
-Line 66: Registers the 'updateBoard' listener, the high-frequency event that receives a player's grid data and score every time they make a move or a piece falls.
-Line 67: Identifies the specific player record within the room's roster by matching their socket ID, ensuring that data is saved to the correct user.
-Line 68: Updates the player's server-side record and immediately relays that information to all rivals in the room for real-time spectrum previews.
-Line 69: Closes the updateBoard event listener.
-Line 71: Registers the 'sendPenalty' handler, the primary "attack" mechanic that allows players to inject garbage rows into their opponents' boards.
-Line 72: Broadcasts the penalty lines to every other participant in the room, instructing their local game engines to shift their stacks upward.
-Line 73: Closes the sendPenalty listener.
-Line 75: Registers the 'gameOver' handler, which is triggered by a client as soon as their stack reaches the top and they are eliminated from the match.
-Line 76: Retrieves the game instance and the specific player who has suffered the 'top-out' condition.
-Line 77: Performs a safety exit if the match is already over or the player cannot be found, preventing redundant logic triggers.
-Line 78: Marks the player's 'isGameOver' flag as true within the server's state model, effectively removing them from the pool of active contenders.
-Line 79: Filters the player list to find all participants who are still alive and are not spectators, a critical calculation for determining match conclusion.
-Line 80: Checks if the number of active survivors has dropped to one or zero, signaling that the match has reached its definitive end.
-Line 81: Transitions the game status to 'FINISHED', locking the states and stopping the physics loops on the connected clients.
-Line 82: Identifies the group of competitors who were actually playing (not spectating) to prepare for the final ranking and victory declaration.
-Line 83: Checks if there is exactly one lone survivor remaining on the battlefield.
-Line 84: Formally crowns the last remaining player as the winner of the round.
-Line 85: Implements a tiebreaker logic for scenarios where the last remaining players die at the exact same time, leaving zero survivors.
-Line 86: Sorts the participants by their final scores and awards the victory to whoever accumulated the most points before their elimination.
-Line 87: Closes the score-based tiebreaker logic for simultaneous deaths.
-Line 88: Adds a final default branch for cases where the room might have only had one player or unusual exit patterns.
-Line 89: Assigns the winner based on the available data or sets it to null if no valid competitors remain.
-Line 90: Closes the entire winner identification logic tree.
-Line 91: Triggers a global lobby refresh to mark this room as finished and potentially available for a new round.
-Line 92: Closes the match-termination conditional block.
-Line 93: Emits the final game status to the room with the definitive winner's name, triggering victory animations and overlays on all clients.
-Line 94: Closes the gameOver event listener.
-Line 96: Registers the global 'disconnect' listener, an automated cleanup task that triggers whenever a browser window is closed or a network link is severed.
-Line 97: Initiates a master scan across every active game room to find the specific match where the disconnected user was a participant.
-Line 98: Checks if the disconnected socket ID is present in the current room's registry of players.
-Line 99: Formally removes the player from the game's internal model, mirroring the same logic as a manual leave to ensure consistency.
-Line 100: Checks if the room has become entirely vacant after the player's departure.
-Line 101: Deletes the room from the server's Map, reclaiming memory and keeping the server's state lean and responsive.
-Line 102: Handles the logic for rooms that still have players, including potential leadership succession or match termination.
-Line 103: Checks if the disconnection happened while a competitive match was actively in progress.
-Line 104: Recalculates the number of survivors left in the room to see if the game has effectively ended.
-Line 105: If the disconnection left only one player remaining, the server must automatically conclude the round.
-Line 106: Switches the room's status to 'FINISHED' and stops all active game timers.
-Line 107: Assigns the lone survivor as the winner by default, ensuring they are rewarded for their persistence.
-Line 108: Closes the match-conclusion logic for disconnection events.
-Line 109: Closes the 'IN_GAME' status check.
-Line 110: Pushes the updated roster and status to the survivors, ensuring their screens reflect that someone has dropped out.
-Line 111: Closes the handling branch for rooms that survived the disconnection.
-Line 112: Triggers a global lobby update to reflect the change in room occupancy or the deletion of the room.
-Line 113: Breaks out of the room-search loop immediately, as the disconnected player has been found and their state has been finalized.
-Line 114: Closes the socket identification check.
-Line 115: Closes the master room-scanning loop.
-Line 116: Closes the definition of the global disconnect listener.
-Line 117: Closes the primary Socket.IO connection gateway, completing the lifecycle logic for a player's stay on the server.
-Line 119: Prints a final confirmation message to the terminal, signaling that the server is live and successfully listening for connections on port 4000.
+Line 1: Imports the 'createServer' utility from the native 'node:http' module, enabling the backend to host a standard web server that can process both traditional HTTP requests and real-time WebSocket traffic on a single port.
+Line 2: Imports 'readFileSync' from the 'node:fs' module, a synchronous file-system utility used here to load static frontend assets (like HTML, JS, and CSS) directly into memory for delivery to the user's browser.
+Line 3: Imports path-manipulation utilities ('resolve', 'join', 'extname') from the 'node:path' module to securely construct file paths and identify file extensions across different operating systems.
+Line 4: Imports 'fileURLToPath' from the 'node:url' module, which is required in ES Modules to convert the 'import.meta.url' property into a standard file system path that Node.js can use for directory lookups.
+Line 5: Imports the 'Server' class from the 'socket.io' library, the core engine responsible for the event-driven, bidirectional communication layer that powers the multiplayer game logic.
+Line 6: Imports the custom 'Game' class, which serves as the primary state container for room-specific logic, including piece sequences, player rosters, and match status management.
+Line 7: Imports the 'Player' class, the model that defines the individual user state, tracking their unique identity, personal board grid, score, and competitive flags.
+Line 9: Calculates the current directory path ('__dirname') by parsing the module's URL metadata, ensuring that the server can reliably locate its own files regardless of where the Node.js process was launched.
+Line 10: Defines the 'STATIC_DIR' constant by resolving the path to the '../client/dist' directory, pointing the server to the location where the frontend's production build artifacts are housed.
+Line 12: Opens the 'MIME_TYPES' dictionary, a critical lookup table that maps file extensions to their corresponding media types so the browser knows how to interpret the files it receives.
+Line 13: Defines the 'text/html' type for '.html' files, ensuring the browser renders the entry point of the application as a document.
+Line 14: Defines the 'application/javascript' type for '.js' files, which is necessary for the browser to execute the React/Vite logic that drives the frontend.
+Line 15: Defines the 'text/css' type for '.css' files, enabling the browser to apply the styling and layout rules to the game interface.
+Line 16: Defines 'application/json' for '.json' files, allowing for the potential delivery of configuration data or manifest files.
+Line 17: Defines 'image/png' for '.png' files, used for serving visual assets like the project banner and logos.
+Line 18: Defines 'image/jpeg' for '.jpg' files, providing support for compressed photographic assets if needed.
+Line 19: Defines 'image/svg+xml' for '.svg' files, enabling the rendering of vector graphics like icons.
+Line 20: Defines 'image/x-icon' for '.ico' files, specifically for serving the website's favicon.
+Line 21: Defines 'font/woff' for '.woff' files, supporting the delivery of modern web fonts for custom typography.
+Line 22: Defines 'font/woff2' for '.woff2' files, providing the more compressed version of web fonts for faster page loads.
+Line 23: Closes the MIME_TYPES dictionary definition.
+Line 25: Initializes the 'httpServer' using 'createServer', passing in a request-handler callback that will intercept every incoming browser request to decide how to serve the requested content.
+Line 26: Extracts the URL path from the incoming request and strips away any query parameters (like '?v=123') to isolate the raw file path being requested.
+Line 27: Combines the base static directory with the requested URL path to determine the absolute location of the file on the server's disk.
+Line 29: Defines the 'tryServe' helper function, which attempts to locate and stream a specific file from the disk to the network response.
+Line 30: Opens a 'try' block to handle potential file system errors gracefully (such as the file not existing or being inaccessible).
+Line 31: Reads the target file's content into a buffer using 'readFileSync', a synchronous operation that is safe here because this is a low-traffic evaluation server.
+Line 32: Looks up the correct media type from the MIME_TYPES dictionary based on the file's extension, falling back to a generic 'octet-stream' if the type is unknown.
+Line 33: Writes the HTTP 200 (OK) status code and the identified Content-Type header to the response, telling the browser that the request was successful.
+Line 34: Transmits the file data to the client and closes the network connection for that specific request.
+Line 35: Returns 'true' to signal to the caller that the file was found and successfully delivered.
+Line 36: Opens the 'catch' block to intercept any errors that occurred during the file read operation.
+Line 37: Returns 'false' to indicate that the file could not be served, triggering the server to look for a fallback.
+Line 38: Closes the catch block and the tryServe function body.
+Line 41: Implements a double-check strategy: first it tries to serve the exact path requested, and if that fails, it tries appending '/index.html' (handling requests for directory roots).
+Line 42: If both attempts fail, the server assumes the request is for a Single-Page App (SPA) route and reads the main 'index.html' file from the root dist folder.
+Line 43: Sets the response header to 'text/html', ensuring the browser treats the fallback content as the main application document.
+Line 44: Sends the index.html content to the client, effectively delegating the routing logic to the React Router running in the browser.
+Line 45: Closes the fallback logic branch.
+Line 46: Closes the httpServer definition and its main request-handling callback.
+Line 48: Initializes a new 'Server' instance from Socket.IO, attaching it directly to the 'httpServer' so they can share the same network port and handshake logic.
+Line 49: Configures Cross-Origin Resource Sharing (CORS) to allow any origin to connect, ensuring the frontend development server can still talk to the backend during local coding sessions.
+Line 50: Closes the Socket.IO configuration object.
+Line 52: Creates a global 'games' Map, which serves as the primary memory store for every active game room currently hosted on the server.
+Line 54: Defines 'getRoomList', a selector function that transforms the internal map of Game objects into a lightweight array of room names and their current match statuses for the lobby.
+Line 55: Defines 'broadcastRooms', a utility that emits the full list of active rooms to every connected client, keeping the global lobby display in sync.
+Line 57: Opens the master 'connection' listener, which triggers whenever a new user establishes a WebSocket link with the server.
+Line 58: Logs the unique socket ID to the server terminal, providing a trace for tracking active connections and troubleshooting session issues.
+Line 59: Immediately sends the current vacancy list to the newcomer so their lobby UI displays active rooms without needing a manual refresh.
+Line 61: Registers a 'getRooms' listener, allowing a client to manually request an update to the lobby list at any time.
+Line 63: Registers the 'checkRoom' validator, a pre-join hook used by the frontend to verify if a room is joinable before performing a page transition.
+Line 64: Looks up the requested room in the 'games' Map to see if it already exists and what its current state is.
+Line 65: Implements a "Closed Game" rule: if a match is 'IN_GAME' and the user isn't already a registered player (reconnecting), they are blocked from joining.
+Line 66: Returns an error message to the client through the provided callback if they are attempting to enter a locked session.
+Line 67: Closes the locked-session guard block.
+Line 68: Calls the callback with a success flag ('ok: true'), signaling to the frontend that it is safe to proceed to the room.
+Line 69: Closes the checkRoom event listener.
+Line 71: Registers the 'joinRoom' handler, which processes the formal entry of a player into a specific game instance.
+Line 72: Starts a "Ghost Session" cleanup loop, scanning all existing rooms to ensure the user isn't still registered under their socket ID elsewhere.
+Line 73: Detects if the player's socket is currently registered in any room other than the one they are joining.
+Line 74: Formally removes the player from the old room's model and instructs the socket to exit that room's specific network broadcast group.
+Line 75: Performs a room-level cleanup: it either deletes the room if it's now empty or broadcasts a status update to the remaining players so they see the roster change.
+Line 76: Closes the logic for handling a departure from a previous room.
+Line 77: Closes the global room-cleanup loop.
+Line 78: Instantiates a brand-new 'Game' object and adds it to the global Map if the requested room name does not already exist.
+Line 79: Retrieves the definite game instance for the target room to ensure all subsequent operations are performed on the correct state container.
+Line 80: Checks if a player with the requested name is already in the room, which allows for graceful session recovery if the browser refreshes.
+Line 81: If a reconnecting player is found, it updates their socket ID, joins the network group, and immediately broadcasts the game state to bring them back up to speed.
+Line 82: Implements a second-tier check to prevent spectators from joining a match that started between the initial validation and the final join.
+Line 83: Sends a 'joinError' to the individual client if they were too slow to enter a competitive round.
+Line 84: Closes the mid-match joining defense block.
+Line 85: Creates a fresh 'Player' instance for the newcomer, capturing their name and socket identity as their official competitive record.
+Line 86: Adds the player to the game's internal roster, joins the socket to the room, and broadcasts the updated status to all participants.
+Line 87: Triggers a global lobby update so every other user on the server sees that a new player has occupied a seat in this room.
+Line 88: Closes the joinRoom event handler.
+Line 90: Registers the 'leaveRoom' listener, providing a formal way for users to exit a match and return to the main lobby.
+Line 91: Retrieves the target game instance to handle the departure logic.
+Line 92: Wraps the removal in an existence check to prevent server crashes if the room was deleted by the last player simultaneously.
+Line 93: Removes the player from the game's registry and instructs the Socket.IO engine to stop sending this room's updates to that specific socket.
+Line 94: Deletes the room if no players are left, or broadcasts a roster update to the remaining players so their opponent cards refresh.
+Line 95: Pushes a global update to the lobby list to show the updated player counts or the room's removal.
+Line 96: Closes the room-existence guard and the leaveRoom handler.
+Line 99: Registers the 'startGame' handler, which can only be successfully invoked by the player designated as the 'leader' of the room.
+Line 100: Fetches the target game instance from memory to process the launch command.
+Line 101: Validates that the room exists and verifies that the sender is specifically the authorized leader, preventing unauthorized match starts.
+Line 102: Calls the 'start' method on the Game model, which resets all player boards, wipes scores, and generates the massive synchronized piece sequence.
+Line 103: Broadcasts the 'gameStarted' event with the full sequence of 5,000 pieces to every player, ensuring perfectly fair, synchronized gameplay.
+Line 104: Pushes a 'gameStatus' update to the room to switch all client UIs from 'WAITING' to 'IN_GAME' mode.
+Line 105: Updates the global lobby list so potential joiners see that this room is now "In Game" and unavailable for entry.
+Line 106: Closes the authorization guard and the startGame event handler.
+Line 109: Registers the 'updateBoard' listener, the highest-frequency event that handles the real-time syncing of a player's grid and score.
+Line 110: Locates the specific player in the room's roster by matching their socket ID to ensure data integrity.
+Line 111: Updates the server's record of the player's board/score and immediately broadcasts that data to all rivals in the room for their spectrum previews.
+Line 112: Closes the updateBoard event handler.
+Line 114: Registers the 'sendPenalty' handler, which facilitates the competitive attack mechanic between players.
+Line 115: Relays the penalty lines directly to all other players in the room, instructing their local engines to inject indestructible rows.
+Line 116: Closes the sendPenalty event handler.
+Line 118: Registers the 'gameOver' handler, which is triggered by a client when their piece stack reaches the ceiling and they are eliminated.
+Line 119: Retrieves the game instance and identifies the specific player who has just lost the match.
+Line 120: Exits early if the match is already marked as finished or the player record is missing, preventing redundant logic execution.
+Line 121: Flips the player's 'isGameOver' flag to true on the server, officially marking them as "out" for the remainder of the round.
+Line 122: Calculates the current number of survivors by filtering the player list for those who are still alive and are not spectators.
+Line 123: Detects if the match has reached its conclusion because only one (or zero) active players remain.
+Line 124: Switches the game status to 'FINISHED', stopping all active physics and input loops on the connected client browsers.
+Line 125: Creates a list of all participants who were actively playing (excluding spectators) to perform the final winner determination.
+Line 126: Checks if there is exactly one player who survived until the end.
+Line 127: Crowns the lone survivor as the winner of the round.
+Line 128: Handles the "Simultaneous Death" tiebreaker if there are zero survivors (e.g., both players topped out at the same time).
+Line 129: Sorts the competitors by their final score and awards the victory to whoever accumulated the most points before dying.
+Line 130: Closes the tiebreaker branch.
+Line 131: Implements a final fallback to assign a winner based on available data or set it to null if the room is empty.
+Line 132: Closes the winner-assignment logic tree.
+Line 133: Updates the global lobby list so users see that this room has finished its match and is ready for a new one.
+Line 134: Closes the match-conclusion conditional block.
+Line 135: Broadcasts the final game state to the room, revealing the winner and triggering victory/defeat overlays on all clients.
+Line 136: Closes the gameOver event handler.
+Line 138: Registers the global 'disconnect' listener, an automated cleanup process that triggers when a user closes their tab or loses internet.
+Line 139: Initiates a search across all active games to find the specific room where the disconnected socket was registered.
+Line 140: Verifies if the disconnected socket ID is present in the current room's registry of players.
+Line 141: Removes the player from the game's record, triggering leadership succession if the person who left was the leader.
+Line 142: Checks if the room has become completely vacant after the player's departure.
+Line 143: Deletes the room from the server's Map to reclaim memory and keep the active session list clean.
+Line 144: Handles cases where other players are still in the room after the disconnection.
+Line 145: Checks if the disconnection happened during an active competitive match ('IN_GAME').
+Line 146: Recalculates the number of survivors left to see if the disconnection effectively ended the match.
+Line 147: Transitions the match to the 'FINISHED' phase if only one player remains on the battlefield.
+Line 148: Sets the game status to finished to stop all active game loops for the remaining player.
+Line 149: Awards the victory to the lone survivor, rewarding them for staying in the game.
+Line 150: Closes the match-conclusion logic for disconnections.
+Line 151: Closes the status check block.
+Line 152: Broadcasts the updated roster and status to the survivors so they see the player has dropped out.
+Line 153: Closes the branch for survivor handling.
+Line 154: Triggers a global lobby update to reflect the change in room occupancy or the deletion of the room.
+Line 155: Breaks out of the room-search loop immediately, as the disconnected player has been found and their state has been finalized.
+Line 156: Closes the socket identification check.
+Line 157: Closes the master room-scanning loop.
+Line 158: Closes the definition of the global disconnect listener.
+Line 159: Closes the main connection listener gateway.
+Line 161: Sets the 'PORT' constant to the value of the environment variable or defaults to 4000, determining the network address where the server lives.
+Line 162: Instructs the unified httpServer to begin listening for traffic on the specified port, printing a confirmation message to the terminal.
+Line 163: Closes the server launch instruction.
 
 =========================================================
 FILE FIVE: client/src/logic/tetris.js
