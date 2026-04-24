@@ -9,9 +9,10 @@ usage() {
     echo "Commands:"
     echo "  setup   - Install dependencies for both server and client"
     echo "  clean   - Remove all dependencies and build artifacts"
-    echo "  server  - Start the backend Node.js server"
-    echo "  client  - Start the frontend React/Vite client"
-    echo "  dev     - Start both server and client simultaneously"
+    echo "  start   - Build client and start the unified server (port 4000)"
+    echo "  server  - Start the backend Node.js server (requires client build)"
+    echo "  client  - Start the frontend React/Vite client (dev only)"
+    echo "  dev     - Start both server and client simultaneously (dev mode)"
     echo "  test    - Run unit tests and show coverage for both server and client"
     echo "  help    - Show this help message"
 }
@@ -73,8 +74,17 @@ case "$1" in
         echo "--- Cleanup Complete ---"
         ;;
         
+    start)
+        echo "--- Building client and starting unified server (Port 4000) ---"
+        echo "Building client..."
+        (cd client && npm run build)
+        echo "Starting server..."
+        cd server && node index.js
+        ;;
+
     server)
         echo "--- Starting Server (Port 4000) ---"
+        echo "Note: run './run.sh start' to also build the client first."
         cd server && node index.js
         ;;
         
