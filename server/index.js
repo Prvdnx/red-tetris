@@ -1,8 +1,51 @@
+import { createServer } from 'node:http';
+import { readFileSync } from 'node:fs';
+import { resolve, join, extname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
 import { Game } from './models/Game.js';
 import { Player } from './models/Player.js';
 
-const io = new Server(4000, {
+const __dirname = fileURLToPath(new URL('.', import.meta.url));
+const STATIC_DIR = resolve(__dirname, '../client/dist');
+
+const MIME_TYPES = {
+    '.html': 'text/html',
+    '.js':   'application/javascript',
+    '.css':  'text/css',
+    '.json': 'application/json',
+    '.png':  'image/png',
+    '.jpg':  'image/jpeg',
+    '.svg':  'image/svg+xml',
+    '.ico':  'image/x-icon',
+    '.woff': 'font/woff',
+    '.woff2': 'font/woff2',
+};
+
+const httpServer = createServer((req, res) => {
+    let urlPath = req.url.split('?')[0];
+    let filePath = join(STATIC_DIR, urlPath);
+
+    const tryServe = (path) => {
+        try {
+            const data = readFileSync(path);
+            const mime = MIME_TYPES[extname(path)] || 'application/octet-stream';
+            res.writeHead(200, { 'Content-Type': mime });
+            res.end(data);
+            return true;
+        } catch {
+            return false;
+        }
+    };
+
+    if (!tryServe(filePath) && !tryServe(filePath + '/index.html')) {
+        const data = readFileSync(join(STATIC_DIR, 'index.html'));
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end(data);
+    }
+});
+
+const io = new Server(httpServer, {
     cors: { origin: '*' }
 });
 
@@ -115,4 +158,5 @@ io.on('connection', (socket) => {
     });
 });
 
-console.log('Server running on port 4000');
+const PORT = process.env.PORT || 4000;
+httpServer.listen(PORT, () => console.log(`Server running on port ${PORT}`));
