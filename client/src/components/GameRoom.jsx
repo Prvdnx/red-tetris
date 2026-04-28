@@ -82,7 +82,7 @@ function GameRoom() {
             }
 
             const nextPiece = game.pieces[1];
-            if (checkCollision(clearedBoard, nextPiece, { x: 3, y: 0 })) {
+            if (!nextPiece || checkCollision(clearedBoard, nextPiece, { x: 3, y: 0 })) {
                 dispatch(setGameOver(true));
                 socket.emit('gameOver', game.room);
             } else {
