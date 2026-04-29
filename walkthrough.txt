@@ -110,6 +110,48 @@ F) Penalty Attack System
    These rows push the rival's existing blocks upward, increasing pressure. Clearing
    a single line gives no attack bonus; only multi-line clears trigger penalties.
 
+G) Official Tetrimino Guideline Compliance (Piece.js)
+   All seven Tetromino shapes are now defined as square bounding-box matrices:
+   J, L, S, T, and Z use 3x3 matrices, and I uses a 4x4 matrix. The extra zero-
+   filled rows act as padding so that the existing matrix-transpose rotation
+   algorithm pivots around the geometric center cell of the grid, not an arbitrary
+   corner. Before this change, shapes stored as compact 2-row arrays would "drift"
+   left or right by one cell on each rotation because their center of mass was
+   off from the mathematical transpose pivot. The padding eliminates that drift,
+   matching the visual behavior of official Tetris Guideline implementations.
+
+H) SRS Wall-Kick Rotation (GameRoom.jsx)
+   When a player presses the rotate key (ArrowUp), the engine first computes the
+   rotated shape. If it collides at the natural position, it does not immediately
+   reject the input. Instead it iterates through a five-entry kick offset table
+   [0, -1, 1, -2, 2], testing the rotated piece at x+offset for each value. The
+   first offset that produces a collision-free position is accepted. This is the
+   Super Rotation System (SRS) as specified in the Tetris Guideline, allowing
+   pieces to rotate against walls and stacks without becoming stuck. Without this
+   mechanic, pieces pressed against the right or left wall could not rotate at all,
+   making the game significantly harder and non-compliant with the spec.
+
+I) Strict Lock Delay (GameRoom.jsx)
+   When a piece lands on a surface, it does not lock immediately. A 1-second grace
+   period (lockDelay) gives the player one opportunity to slide the piece laterally
+   before it freezes. However, the timer now only resets to false when the piece
+   moves into open space (i.e., the cell directly below is empty). Moving or
+   rotating while the piece is still on a surface does NOT reset the timer. This
+   closes the "infinite stall" exploit where a player could keep tapping left and
+   right indefinitely to prevent a piece from ever locking, stalling the game
+   without limit. The enforced 1-second maximum matches the Tetris Guideline's
+   lock delay specification.
+
+J) Port Conflict Prevention (run.sh)
+   The 'start' and 'server' commands in run.sh now include an aggressive cleanup
+   step before launching the Node.js process: 'lsof -ti:4000 | xargs kill -9 2>/dev/null || true'.
+   This proactively terminates any existing process occupying port 4000 before
+   the new server instance attempts to bind. Without this, a previous server that
+   exited uncleanly (e.g., killed via Ctrl+C mid-request) would leave the port
+   occupied, causing an EADDRINUSE crash on the very next launch. The '|| true'
+   suffix ensures the command is a no-op and never fails if no process is found,
+   making the script safe to run even on a clean machine.
+
 --- 1.5 THE BROADCAST LOOP (Data Lifecycle) ---
 
 Every piece of game data follows this six-step cycle from keyboard to rival screen:
@@ -155,14 +197,14 @@ The Factory for Synchronized Tetrominos
 =========================================================
 
 Line 1: Exports the Piece class, which serves as the single source of truth for generating every Tetromino shape in the game. Both the server-side piece generator and the client's Redux store ultimately trace their shape data back to this class.
-Line 2: Declares a 'static TYPES' property on the class, creating a shared dictionary that holds the 2D matrix blueprints for all seven Tetromino shapes. The 'static' keyword means this data lives on the class itself rather than on each individual instance, so it is stored once in memory and accessible without creating an object first.
-Line 3: Defines the 'I' piece as a single-row array containing four consecutive 1s, representing the classic long straight bar that spans four columns horizontally and is the most powerful line-clearing piece in Tetris.
-Line 4: Defines the 'J' piece as a two-row matrix where the top row has a single 1 on the left followed by two 0s, and the bottom row has three consecutive 1s, forming an L-shape that hooks to the left.
-Line 5: Defines the 'L' piece as a two-row matrix where the top row has two 0s followed by a single 1 on the right, and the bottom row has three consecutive 1s, forming an L-shape that hooks to the right, mirroring the J piece.
-Line 6: Defines the 'O' piece as a perfectly symmetrical 2x2 matrix of all 1s, forming a square block. Because rotating a square produces the same shape, this piece appears visually identical regardless of how many times it is rotated.
-Line 7: Defines the 'S' piece as a two-row matrix where the top row has a 0 followed by two 1s, and the bottom row has two 1s followed by a 0, creating a staggered zig-zag shape that steps upward to the right.
-Line 8: Defines the 'T' piece as a two-row matrix where the top row has a 0 then a 1 then a 0, and the bottom row has three consecutive 1s, forming a T-shape with a centered point on top and a flat three-block base.
-Line 9: Defines the 'Z' piece as a two-row matrix where the top row has two 1s followed by a 0, and the bottom row has a 0 followed by two 1s, creating a staggered zig-zag shape that steps upward to the left, mirroring the S piece.
+Line 2: Declares a 'static TYPES' property on the class, creating a shared dictionary that holds the 2D matrix blueprints for all seven Tetromino shapes padded to square bounding boxes. The 'static' keyword means this data lives on the class itself rather than on each individual instance, so it is stored once in memory and accessible without creating an object first. All shapes now use official Tetris Guideline-compliant dimensions: J, L, S, T, and Z use 3x3 matrices, and I uses a 4x4 matrix. This padding is critical — it forces the transpose-based rotation algorithm to pivot around the geometric center cell of the matrix rather than an arbitrary corner, eliminating the positional drift that previously caused pieces to visually jump when rotated.
+Line 3: Defines the 'I' piece as a 4x4 (four-row) matrix where the second row contains four consecutive 1s and all other rows are zeros. The 4x4 bounding box ensures the I-piece rotates around its true center, matching official Tetris Guideline behavior and preventing it from jumping two columns to the side on rotation.
+Line 4: Defines the 'J' piece as a 3x3 (three-row) matrix where the top-left cell is 1, the entire second row is 1s, and the entire third row is zeros. The bottom row of zeros is the padding that completes the square bounding box, enabling center-pivot rotation without drift.
+Line 5: Defines the 'L' piece as a 3x3 (three-row) matrix where the top-right cell is 1, the entire second row is 1s, and the entire third row is zeros. This is the mirror of the J-piece and uses the same 3x3 padding strategy for correct center-pivot rotation.
+Line 6: Defines the 'O' piece as a 2x2 (two-row) matrix of all 1s, forming a square block. Because rotating a square produces the same shape regardless of orientation, this piece does not require additional padding and appears visually identical after any rotation.
+Line 7: Defines the 'S' piece as a 3x3 (three-row) matrix where the top row has a 0 followed by two 1s, the second row has two 1s followed by a 0, and the third row is all zeros. The bottom padding row ensures center-pivot rotation consistent with the Tetris Guideline.
+Line 8: Defines the 'T' piece as a 3x3 (three-row) matrix where the top row has a 0 then a 1 then a 0, the second row has three consecutive 1s, and the third row is all zeros. The bottom padding row establishes the T-piece's center-pivot rotation axis.
+Line 9: Defines the 'Z' piece as a 3x3 (three-row) matrix where the top row has two 1s followed by a 0, the second row has a 0 followed by two 1s, and the third row is all zeros. This mirrors the S-piece and uses the same 3x3 center-pivot padding.
 Line 10: Closes the curly brace of the static TYPES object, sealing the dictionary of all seven shape definitions so they can be referenced by the constructor below.
 Line 12: Opens the constructor method, which is the function that JavaScript automatically calls whenever the server creates a new piece using the 'new Piece()' expression. Every piece generated for a game room passes through this constructor.
 Line 13: Collects all the keys from the TYPES dictionary (the strings 'I', 'J', 'L', 'O', 'S', 'T', 'Z') into a plain array, so that a random piece can be chosen by picking a random index from this list.
@@ -606,6 +648,7 @@ Line 29: Terminates the rest of the effect execution to prevent the component fr
 Line 30: Closes the room/name validation block.
 Line 31: Commits the player's name and room identity to the global Redux store, officially marking their current location within the application's memory.
 Line 32: Wipes any old data from the state by dispatching a fresh, empty board and resetting the score to zero in preparation for the upcoming match.
+Line 33: Performs a full Redux state sanitization on mount by dispatching setPieces([]) and setGameOver(false). This is the fix for the "ghost piece" bug: because Redux persists across React navigation in a SPA, a piece that was active when the last game ended (or the last player left) would remain in state.currentPiece and immediately render on the empty board when a new player joined the room. Clearing the pieces array on mount guarantees that no stale Tetromino from a previous session can ever appear floating at the spawn point for a new arrival.
 Line 34: Defines a 'join' helper function that packages the current room and name into an emission sent to the server's joinRoom listener to claim a seat in the game.
 Line 35: Executes the join attempt immediately if the socket is already established, which handles cases where a player navigates between rooms in a single session.
 Line 36: Registers a fallback listener on the 'connect' event to ensure that if the internet drops and recovers, the player automatically re-joins their room without manual intervention.
@@ -635,12 +678,12 @@ Line 61: Implements a triple-guard check that blocks movement if the player has 
 Line 62: Computes the 'newPos' coordinates by adding the requested move vector to the piece's current position on the board grid.
 Line 63: Calls 'checkCollision' from the physics engine to verify if the piece would hit a wall, floor, or another block at the calculated 'newPos'.
 Line 64: If no collision is detected, it commits the movement by updating the local 'pos' state with the new coordinates.
-Line 65: Resets the 'lockDelay' flag to false, ensuring the player gets a fresh landing window if they successfully moved to a new stable position.
-Line 66: Opens an 'else-if' block that handles cases where the movement failed specifically in the downward direction (indicating the piece has landed).
-Line 68: Checks if the piece is making its initial contact with a surface and hasn't yet exhausted its lock delay period.
-Line 69: Flips the 'lockDelay' flag to true, providing the player with an extra tick of time to slide or rotate the piece before it becomes a permanent part of the board.
-Line 70: Returns early to provide the user a small window for lateral movement at the bottom.
-Line 71: Closes the first-contact lock delay check.
+Line 65-68: Applies strict surface-aware lock-delay logic. After a successful horizontal move, the engine immediately checks if the piece would collide in the very next row (y + 1). Only if the piece is NOT currently touching a surface does it reset the lockDelay flag to false. This is the fix for the "infinite stall" exploit: previously, any lateral move or rotation would unconditionally reset the lock timer, allowing a player to indefinitely delay a piece from locking by simply tapping left and right. Now the timer only resets when the piece is genuinely in open space, enforcing the official Tetris Guideline rule that a piece locks exactly 1 second after it first touches a surface.
+Line 69: Opens an 'else-if' block that handles cases where the movement failed specifically in the downward direction (indicating the piece has landed on a surface).
+Line 71: Checks if the piece is making its initial contact with a surface and the current drop is not a hard drop. If this is the first landing frame and no lockDelay is active, it activates the 1-second grace period by setting lockDelay to true and returning early, giving the player one final tick to slide the piece laterally before it freezes.
+Line 72: Flips the 'lockDelay' flag to true, starting the 1-second countdown to permanent placement.
+Line 73: Returns early from the move function to provide the user their single grace-period tick before the lock is finalized.
+Line 74: Closes the first-contact lock delay check.
 Line 72: Invokes 'mergePiece' to logically "glue" the piece onto the board grid since it can no longer move downward.
 Line 73: Invokes 'clearLines' to scan the newly updated board for full rows, returning both the cleaned board and a count of how many lines were successfully completed.
 Line 75: Commits the resulting cleaned board (with empty rows added at the top) to the global Redux state for the next render cycle.
@@ -670,10 +713,19 @@ Line 102: Blocks processing of any game controls if there is no piece active, th
 Line 103: Triggers a leftward move (x:-1) when the left-arrow key is pressed.
 Line 104: Triggers a rightward move (x:1) when the right-arrow key is pressed.
 Line 105: Triggers a downward soft-drop move (y:1) when the down-arrow key is pressed.
-Line 106: Opens a conditional block for handling the up-arrow key, which is used for piece rotation.
-Line 107: Generates a rotated version of the piece matrix using the rotatePiece utility from the physics engine.
-Line 108: Validates the target rotation with checkCollision; if safe, it dispatches the new shape to the store and cancels any pending lock delay for maximum responsiveness.
-Line 109: Closes the piece-rotation handler.
+Line 110: Opens a conditional block for handling the up-arrow key, which is used for piece rotation.
+Line 111: Generates a rotated version of the piece matrix using the rotatePiece utility from the physics engine, producing a new shape via clockwise 90-degree matrix transposition.
+Line 112: Defines the 'kicks' array containing five horizontal offset values [0, -1, 1, -2, 2]. This is the SRS (Super Rotation System) wall-kick offset table. When the rotated piece would collide in its natural position, the engine iterates through these offsets in order, trying the rotation at x+0, x-1, x+1, x-2, and x+2 until it finds an unobstructed location. This allows pieces to rotate even when pressed against a wall or near other blocks — matching the behavior of official Tetris Guideline implementations.
+Line 113: Opens a for-of loop that iterates through the kick offset table in order, testing each candidate position until either a legal spot is found or all five offsets are exhausted.
+Line 114: Computes 'kickedPos' by adding the current kick offset to the piece's current x-coordinate while keeping y unchanged, creating a trial position for the rotated piece.
+Line 115: Calls checkCollision with the rotated shape and the trial position. If this returns false (no collision), the rotation succeeds at this kick offset.
+Line 116: On a successful kick, dispatches the rotated piece shape into the Redux store to update the active piece, replacing the first element of the pieces array with the new orientation.
+Line 117: Updates the local position state to the successfully kicked coordinate so the board renders the piece at its new location.
+Line 118-120: Applies the same strict surface-aware lock-delay check after a successful rotation: only resets lockDelay to false if the rotated piece at its new position is not immediately touching a surface below, preventing infinite rotation stalling.
+Line 121: Breaks out of the kick loop immediately after the first successful placement to prevent unnecessary further testing.
+Line 122: Closes the if-block for a successful kick attempt.
+Line 123: Closes the for-of kick loop, ending wall-kick resolution.
+Line 124: Closes the up-arrow rotation handler.
 Line 110: Opens a conditional block for the spacebar, which triggers the "hard drop" mechanic to send the piece instantly to the floor.
 Line 111: Initializes a temporary 'y' variable at the current vertical position to simulate the piece's descent.
 Line 112: Uses a while-loop to scan vertically downward until it finds the first point of contact with the board or floor boundaries.
