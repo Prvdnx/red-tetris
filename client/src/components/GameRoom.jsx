@@ -69,7 +69,8 @@ function GameRoom() {
                 setLockDelay(true);
                 return;
             }
-            const newBoard = mergePiece(game.board, game.currentPiece, pos);
+            const landPos = isHardDrop ? { x: newPos.x, y: newPos.y - 1 } : pos;
+            const newBoard = mergePiece(game.board, game.currentPiece, landPos);
             const { board: clearedBoard, linesCleared } = clearLines(newBoard);
             
             dispatch(setBoard(clearedBoard));
@@ -82,7 +83,7 @@ function GameRoom() {
             }
 
             const nextPiece = game.pieces[1];
-            if (checkCollision(clearedBoard, nextPiece, { x: 3, y: 0 })) {
+            if (!nextPiece || checkCollision(clearedBoard, nextPiece, { x: 3, y: 0 })) {
                 dispatch(setGameOver(true));
                 socket.emit('gameOver', game.room);
             } else {
