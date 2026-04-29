@@ -30,7 +30,7 @@ function GameRoom() {
         }
         dispatch(setRoom(room)); dispatch(setName(name));
         dispatch(setBoard(createEmptyBoard())); dispatch(setScore(0));
-        // dispatch(setPieces([])); dispatch(setGameOver(false));
+        dispatch(setPieces([])); dispatch(setGameOver(false));
 
         const join = () => socket.emit('joinRoom', { room, name });
         if (socket.connected) join();
