@@ -62,7 +62,9 @@ function GameRoom() {
         const newPos = { x: pos.x + dir.x, y: pos.y + dir.y };
         if (!checkCollision(game.board, game.currentPiece, newPos)) {
             setPos(newPos);
-            setLockDelay(false);
+            if (!checkCollision(game.board, game.currentPiece, { x: newPos.x, y: newPos.y + 1 })) {
+                setLockDelay(false);
+            }
         } else if (dir.y > 0) {
             // Landed
             if (!lockDelay && !isHardDrop) {
@@ -106,7 +108,18 @@ function GameRoom() {
             if (e.key === 'ArrowDown') move({ x: 0, y: 1 });
             if (e.key === 'ArrowUp') {
                 const rot = rotatePiece(game.currentPiece);
-                if (!checkCollision(game.board, rot, pos)) { dispatch(setPieces([rot, ...game.pieces.slice(1)])); setLockDelay(false); }
+                const kicks = [0, -1, 1, -2, 2];
+                for (const kick of kicks) {
+                    const kickedPos = { x: pos.x + kick, y: pos.y };
+                    if (!checkCollision(game.board, rot, kickedPos)) {
+                        dispatch(setPieces([rot, ...game.pieces.slice(1)]));
+                        setPos(kickedPos);
+                        if (!checkCollision(game.board, rot, { x: kickedPos.x, y: kickedPos.y + 1 })) {
+                            setLockDelay(false);
+                        }
+                        break;
+                    }
+                }
             }
             if (e.key === ' ') {
                let y = pos.y;
