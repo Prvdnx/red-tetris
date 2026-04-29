@@ -22,7 +22,7 @@ Install all dependencies for both the client and server:
 ### 2. Run the Game
 To start both the server and client simultaneously in one terminal:
 ```bash
-./run.sh dev
+./run.sh start
 ```
 
 Alternatively, you can start them separately:
