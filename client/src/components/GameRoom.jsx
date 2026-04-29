@@ -30,7 +30,8 @@ function GameRoom() {
         }
         dispatch(setRoom(room)); dispatch(setName(name));
         dispatch(setBoard(createEmptyBoard())); dispatch(setScore(0));
-        
+        // dispatch(setPieces([])); dispatch(setGameOver(false));
+
         const join = () => socket.emit('joinRoom', { room, name });
         if (socket.connected) join();
         socket.on('connect', join);
@@ -38,9 +39,9 @@ function GameRoom() {
         socket.on('joinError', msg => {
             navigate('/', { state: { error: msg } });
         });
-        socket.on('gameStatus', d => { 
-            dispatch(setPlayers(d.players)); 
-            dispatch(setStatus(d.status)); 
+        socket.on('gameStatus', d => {
+            dispatch(setPlayers(d.players));
+            dispatch(setStatus(d.status));
             dispatch(setWinner(d.winner || ''));
             const me = d.players.find(p => p.id === socket.id);
             if (me) dispatch(setGameOver(me.isGameOver));
@@ -74,7 +75,7 @@ function GameRoom() {
             const landPos = isHardDrop ? { x: newPos.x, y: newPos.y - 1 } : pos;
             const newBoard = mergePiece(game.board, game.currentPiece, landPos);
             const { board: clearedBoard, linesCleared } = clearLines(newBoard);
-            
+
             dispatch(setBoard(clearedBoard));
             const newScore = game.score + (linesCleared * 100);
             dispatch(setScore(newScore));
@@ -122,9 +123,9 @@ function GameRoom() {
                 }
             }
             if (e.key === ' ') {
-               let y = pos.y;
-               while (!checkCollision(game.board, game.currentPiece, { x: pos.x, y: y + 1 })) y++;
-               move({ x: 0, y: y - pos.y + 1 }, true);
+                let y = pos.y;
+                while (!checkCollision(game.board, game.currentPiece, { x: pos.x, y: y + 1 })) y++;
+                move({ x: 0, y: y - pos.y + 1 }, true);
             }
         };
         window.addEventListener('keydown', handleKey);
@@ -171,7 +172,7 @@ function GameRoom() {
                     )}
                 </div>
                 <div className="score-display">Score: <span>{game.score}</span></div>
-                
+
                 <div className="button-group" style={{ display: 'flex', marginTop: '30px', alignItems: 'center' }}>
                     {isLeader && (
                         <button onClick={() => socket.emit('startGame', room)} className="clean-button start-button" style={{ marginTop: 0 }}>
