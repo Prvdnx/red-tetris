@@ -78,7 +78,14 @@ io.on('connection', (socket) => {
         if (!games.has(room)) games.set(room, new Game(room));
         const game = games.get(room);
         let player = game.players.find(p => p.name === name);
-        if (player) { player.id = socket.id; socket.join(room); return io.to(room).emit('gameStatus', game); }
+        if (player) {
+            if (io.sockets.sockets.has(player.id)) {
+                return socket.emit('joinError', 'You are already in this room from another tab.');
+            }
+            player.id = socket.id;
+            socket.join(room);
+            return io.to(room).emit('gameStatus', game);
+        }
         if (game.status === 'IN_GAME') {
             return socket.emit('joinError', 'Game in progress. Wait for the next round.');
         }
