@@ -293,11 +293,16 @@ Line 59: Immediately sends the current vacancy list to the newcomer so their lob
 Line 61: Registers a 'getRooms' listener, allowing a client to manually request an update to the lobby list at any time.
 Line 63: Registers the 'checkRoom' validator, a pre-join hook used by the frontend to verify if a room is joinable before performing a page transition.
 Line 64: Looks up the requested room in the 'games' Map to see if it already exists and what its current state is.
-Line 65: Implements a "Closed Game" rule: if a match is 'IN_GAME' and the user isn't already a registered player (reconnecting), they are blocked from joining.
-Line 66: Returns an error message to the client through the provided callback if they are attempting to enter a locked session.
-Line 67: Closes the locked-session guard block.
-Line 68: Calls the callback with a success flag ('ok: true'), signaling to the frontend that it is safe to proceed to the room.
-Line 69: Closes the checkRoom event listener.
+Line 65: Implements an early-exit fast path: if no game exists for the given room name, the room is implicitly open so the callback is invoked immediately with a success flag, avoiding any further guard logic.
+Line 66: Searches the existing room's player roster for an entry whose name matches the one being requested, assigning the result to 'existing' so subsequent checks can inspect it without repeating the search.
+Line 67: Performs a live-session duplicate check: if a player with the same name is found AND their socket ID is still present in the active socket registry ('io.sockets.sockets.has'), it means that exact name is in use from a currently-connected browser tab.
+Line 68: Returns a descriptive error to the requesting client via the callback, blocking the duplicate entry and informing the user that the chosen name is already taken in this specific room.
+Line 69: Closes the duplicate-name guard block.
+Line 70: Implements the "Closed Game" rule: if the match is already 'IN_GAME' and no existing (re-connectable) player record was found for this name, the room is locked and the newcomer cannot enter as a fresh participant.
+Line 71: Returns a "Game in progress" error to the client, instructing them to wait for the current round to conclude before attempting to join.
+Line 72: Closes the in-progress game guard.
+Line 73: Calls the callback with a success flag ('ok: true'), reached only after all guard conditions have been satisfied, signaling to the frontend that it is safe to navigate into the room.
+Line 74: Closes the checkRoom event listener.
 Line 71: Registers the 'joinRoom' handler, which processes the formal entry of a player into a specific game instance.
 Line 72: Starts a "Ghost Session" cleanup loop, scanning all existing rooms to ensure the user isn't still registered under their socket ID elsewhere.
 Line 73: Detects if the player's socket is currently registered in any room other than the one they are joining.
@@ -308,14 +313,21 @@ Line 77: Closes the global room-cleanup loop.
 Line 78: Instantiates a brand-new 'Game' object and adds it to the global Map if the requested room name does not already exist.
 Line 79: Retrieves the definite game instance for the target room to ensure all subsequent operations are performed on the correct state container.
 Line 80: Checks if a player with the requested name is already in the room, which allows for graceful session recovery if the browser refreshes.
-Line 81: If a reconnecting player is found, it updates their socket ID, joins the network group, and immediately broadcasts the game state to bring them back up to speed.
-Line 82: Implements a second-tier check to prevent spectators from joining a match that started between the initial validation and the final join.
-Line 83: Sends a 'joinError' to the individual client if they were too slow to enter a competitive round.
-Line 84: Closes the mid-match joining defense block.
-Line 85: Creates a fresh 'Player' instance for the newcomer, capturing their name and socket identity as their official competitive record.
-Line 86: Adds the player to the game's internal roster, joins the socket to the room, and broadcasts the updated status to all participants.
-Line 87: Triggers a global lobby update so every other user on the server sees that a new player has occupied a seat in this room.
-Line 88: Closes the joinRoom event handler.
+Line 81: Opens a branching block for the case where a matching name is already registered in the room's roster.
+Line 82: Performs a live-socket presence check using 'io.sockets.sockets.has(player.id)': if the original socket connection is still active, the inbound request is from a second browser tab trying to duplicate an existing live session, not a legitimate reconnect.
+Line 83: Emits a 'joinError' directly to the requesting socket, rejecting the duplicate-tab join attempt with a descriptive message before any state is modified.
+Line 84: Closes the duplicate-tab rejection block; execution only continues past this point if the original socket is gone (i.e., the player genuinely disconnected and is now rejoining).
+Line 85: Overwrites the stale socket ID on the player record with the new connection's ID, officially transferring the session to the reconnecting browser.
+Line 86: Subscribes the new socket to the room's network group and immediately emits the current game state back to the reconnecting player so their UI is instantly synchronized.
+Line 87: Returns early from the handler so that the reconnection path does not fall through into the "new player" creation logic below.
+Line 88: Closes the reconnection/duplicate handling branch.
+Line 89: Implements a second-tier check to prevent a new (non-reconnecting) participant from joining a match that started between the initial checkRoom validation and this final joinRoom request.
+Line 90: Sends a 'joinError' to the individual client if they were too slow to enter a competitive round.
+Line 91: Closes the mid-match joining defense block.
+Line 92: Creates a fresh 'Player' instance for the newcomer, capturing their name and socket identity as their official competitive record.
+Line 93: Adds the player to the game's internal roster, joins the socket to the room, and broadcasts the updated status to all participants.
+Line 94: Triggers a global lobby update so every other user on the server sees that a new player has occupied a seat in this room.
+Line 95: Closes the joinRoom event handler.
 Line 90: Registers the 'leaveRoom' listener, providing a formal way for users to exit a match and return to the main lobby.
 Line 91: Retrieves the target game instance to handle the departure logic.
 Line 92: Wraps the removal in an existence check to prevent server crashes if the room was deleted by the last player simultaneously.
@@ -638,9 +650,9 @@ Line 80: Checks if the player successfully cleared more than one line (a "multi-
 Line 81: Emits the 'sendPenalty' event to the server, requesting it to inject lines (calculated as the number of clears minus one) into every opponent's board in the room.
 Line 82: Closes the attack-trigger logic block.
 Line 84: Looks ahead to the very next piece in the shared sequence to prepare for the spawn phase.
-Line 85: Performs a collision check at the spawn point (x:3, y:0) using the next piece; if a block is already there, the stack has reached the top.
+Line 85: Guards against two distinct terminal conditions using a compound boolean check: the first condition ('!nextPiece') catches the edge case where the shared 5,000-piece buffer has been fully exhausted, treating it as a game-over equivalent rather than crashing with an undefined reference; the second condition ('checkCollision(clearedBoard, nextPiece, { x: 3, y: 0 })') catches the standard case where the stack has grown tall enough to block the spawn position at the top of the board.
 Line 86: Dispatches the 'setGameOver' action, officially ending the local match for this player.
-Line 87: Emissions the 'gameOver' event to the server so it can update the room status and eventually determine if a winner has been crowned.
+Line 87: Emits the 'gameOver' event to the server so it can update the room status and eventually determine if a winner has been crowned.
 Line 88: Opens the 'else' block for successful piece spawning.
 Line 89: Dispatches an action that shifts the pieces array forward, consuming the previous piece and promoting the next one to the active position.
 Line 90: Resets the local position state to the top-center so the new piece starts its descent at the standard spawn point.
@@ -849,7 +861,10 @@ The Network Singleton
 =========================================================
 
 Line 1: Imports the 'io' function from the Socket.IO client library, which is the specialized tool used to open a real-time, event-driven data pipe between the browser and the backend.
-Line 3: Initializes and exports a singleton instance of the 'socket' connection. It uses a ternary check to detect if the code is running in a browser environment ('typeof window !== "undefined"'). If it is, it connects to the same origin (port 4000) that served the files; if not (during SSR or testing), it falls back to the hardcoded localhost:4000 address. This ensures perfectly synchronized network communication in both local and production environments.
+Line 3: Initializes and exports a singleton socket instance by calling 'io(window.location.origin)'. The previous ternary guard for SSR environments ('typeof window !== "undefined"') has been removed because the application no longer runs in a server-rendered or non-browser context. In development, Vite's proxy configuration transparently forwards all '/socket.io' WebSocket traffic from the Vite dev server (port 3000) to the backend (port 4000), so 'window.location.origin' always resolves to the correct target without any environment-specific branching. In production, the unified HTTP server serves both the static assets and the Socket.IO endpoint from the same origin, making the address universally correct in both environments.
+
+Note on client/vite.config.js (feat/vite-proxy-socket):
+The Vite development server configuration now includes a 'proxy' block targeting the '/socket.io' path. This instructs Vite to intercept any WebSocket upgrade requests going to '/socket.io' on port 3000 and relay them transparently to port 4000 where the Node.js Socket.IO server is listening. The 'ws: true' flag is mandatory because Socket.IO uses the WebSocket upgrade protocol rather than plain HTTP; without it, Vite would only proxy standard HTTP requests and the real-time connection would silently fail. This eliminates the need for any cross-origin configuration during local development and means the client code never needs to know the backend's port number explicitly.
 
 
 =========================================================
