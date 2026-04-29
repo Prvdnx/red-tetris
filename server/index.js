@@ -62,7 +62,12 @@ io.on('connection', (socket) => {
 
     socket.on('checkRoom', ({ room, name }, cb) => {
         const game = games.get(room);
-        if (game && game.status === 'IN_GAME' && !game.players.find(p => p.name === name)) {
+        if (!game) return cb({ ok: true });
+        const existing = game.players.find(p => p.name === name);
+        if (existing && io.sockets.sockets.has(existing.id)) {
+            return cb({ error: `Name "${name}" is already taken in this room.` });
+        }
+        if (game.status === 'IN_GAME' && !existing) {
             return cb({ error: 'Game in progress. Wait for the next round.' });
         }
         cb({ ok: true });
