@@ -76,6 +76,8 @@ case "$1" in
         
     start)
         echo "--- Building client and starting unified server (Port 4000) ---"
+        echo "Clearing port 4000..."
+        lsof -ti:4000 | xargs kill -9 2>/dev/null || true
         echo "Building client..."
         (cd client && npm run build)
         echo "Starting server..."
@@ -84,6 +86,8 @@ case "$1" in
 
     server)
         echo "--- Starting Server (Port 4000) ---"
+        echo "Clearing port 4000..."
+        lsof -ti:4000 | xargs kill -9 2>/dev/null || true
         echo "Note: run './run.sh start' to also build the client first."
         cd server && node index.js
         ;;
