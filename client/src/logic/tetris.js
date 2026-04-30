@@ -55,7 +55,6 @@ export const addPenaltyLinesToBoard = (board, lines) => {
     newBoard.splice(0, lines); // Remove lines from the top
     for (let i = 0; i < lines; i++) {
         const penaltyRow = Array(COLS).fill('indestructible');
-        penaltyRow[Math.floor(Math.random() * COLS)] = 0;
         newBoard.push(penaltyRow);
     }
     return newBoard;
