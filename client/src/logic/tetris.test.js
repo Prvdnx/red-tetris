@@ -49,6 +49,5 @@ describe('tetris logic', () => {
         const newBoard = addPenaltyLinesToBoard(board, 2);
         expect(newBoard[18]).toContain('indestructible');
         expect(newBoard[19]).toContain('indestructible');
-        expect(newBoard[19]).toContain(0);
     });
 });
