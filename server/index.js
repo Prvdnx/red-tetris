@@ -56,7 +56,6 @@ const broadcastRooms = () => io.emit('activeRooms', getRoomList());
 
 io.on('connection', (socket) => {
     console.log('Connected:', socket.id);
-    socket.emit('activeRooms', getRoomList());
 
     socket.on('getRooms', () => socket.emit('activeRooms', getRoomList()));
 
